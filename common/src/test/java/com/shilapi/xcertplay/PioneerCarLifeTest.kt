@@ -51,4 +51,19 @@ class PioneerCarLifeTest {
         assertFalse(PioneerCarLife.canSwitch(9, 9, true, 1, null))
         assertFalse(PioneerCarLife.canSwitch(9, 9, true, null, null))
     }
+
+    @Test fun manualHotspotDoesNotDependOnAutomaticConnectSettings() {
+        assertTrue(PioneerCarLife.automaticRouteEnabled(false, autoConnect = false, autoWireless = false))
+        assertFalse(PioneerCarLife.automaticRouteEnabled(true, autoConnect = false, autoWireless = true))
+        assertTrue(PioneerCarLife.automaticRouteEnabled(true, autoConnect = true, autoWireless = true))
+    }
+
+    @Test fun failureDetailKeepsReasonWithoutSecretsOrAddresses() {
+        val detail = PioneerCarLife.failureDetail(IllegalStateException(
+            "AP AA:BB:CC:DD:EE:FF password=secret failed"))
+        assertTrue(detail.contains("IllegalStateException"))
+        assertTrue(detail.contains("failed"))
+        assertFalse(detail.contains("AA:BB"))
+        assertFalse(detail.contains("secret"))
+    }
 }

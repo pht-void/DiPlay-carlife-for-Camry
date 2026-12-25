@@ -41,9 +41,17 @@ internal object WirelessPhoneRouter {
         }
     }
 
+    fun shouldUseHotspot(pioneer: Boolean, route: Route, direct: Boolean): Boolean =
+        pioneer && route == Route.CARLIFE && !direct
+
     fun connected(context: Context): List<Candidate> = PioneerVehicleWireless.awaitConnectedPhones(context)
-        .map { phone ->
-            Candidate(phone.address, phone.name,
-                PhoneProfiles.observe(context, phone.address, phone.name, phone.appleSerial))
-        }
+        .map { candidate(context, it) }
+
+    fun connectedNow(context: Context): List<Candidate> = PioneerVehicleWireless.phones()
+        .filter { it.connected }
+        .map { candidate(context, it) }
+
+    private fun candidate(context: Context, phone: PioneerVehicleWireless.Phone) =
+        Candidate(phone.address, phone.name,
+            PhoneProfiles.observe(context, phone.address, phone.name, phone.appleSerial))
 }

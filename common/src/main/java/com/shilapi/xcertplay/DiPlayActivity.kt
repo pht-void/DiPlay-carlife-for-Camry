@@ -949,6 +949,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         refreshFeedbackBadges()
     }
     private var phoneScan: Thread? = null
+    private var manualCarLifeScan: Thread? = null
     private var phoneHomeActive = false
     private var wakePending = false
     private var listeningForWake = false
@@ -999,8 +1000,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 return@Thread
             }
             val route = WirelessPhoneRouter.choose(phones, selected)
-            val hotspot = pioneer && route == WirelessPhoneRouter.Route.CARLIFE &&
-                !WirelessPhoneRouter.directAvailable(app, phones.single())
+            val hotspot = WirelessPhoneRouter.shouldUseHotspot(pioneer, route,
+                route == WirelessPhoneRouter.Route.CARLIFE &&
+                    WirelessPhoneRouter.directAvailable(app, phones.single()))
             handler.post {
                 if (phoneScan !== worker) return@post
                 phoneScan = null
@@ -1039,6 +1041,47 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private fun cancelPhoneScan() {
         phoneScan?.interrupt()
         phoneScan = null
+        manualCarLifeScan?.interrupt()
+        manualCarLifeScan = null
+    }
+
+    private fun openCarLife() {
+        cancelPhoneScan()
+        startupHotspotCancelled = true
+        if (!CarLifeLauncher.isAvailable(this) || CarLifeLauncher.busy() ||
+            CarPlayBackgroundSession.hasSession() ||
+            !com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesModel() ||
+            !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() ||
+            AirPlayPersistence.loadWirelessHotspotMode(this) != WirelessHotspotMode.PIONEER_VEHICLE) {
+            CarLifeLauncher.open(this)
+            return
+        }
+        val app = applicationContext
+        val selected = DiPlayPreferences.phoneAddress(app)
+        val scan = Thread({
+            val worker = Thread.currentThread()
+            val phones = runCatching { WirelessPhoneRouter.connectedNow(app) }.getOrDefault(emptyList())
+            val route = WirelessPhoneRouter.choose(phones, selected)
+            val host = phones.singleOrNull()
+            val hotspot = host != null && route == WirelessPhoneRouter.Route.CARLIFE &&
+                WirelessPhoneRouter.shouldUseHotspot(true, route,
+                    WirelessPhoneRouter.directAvailable(app, host))
+            handler.post {
+                if (manualCarLifeScan !== worker) return@post
+                manualCarLifeScan = null
+                if (isFinishing || isDestroyed || page != "home" || !phoneHomeActive) return@post
+                if (route == WirelessPhoneRouter.Route.CARLIFE && host != null &&
+                    DiPlayPreferences.phoneAddress(app) == selected && !CarLifeLauncher.busy() &&
+                    !CarPlayBackgroundSession.hasSession()) {
+                    CarLifeLauncher.open(this, direct = !hotspot, hotspot = hotspot,
+                        pioneerPhone = host.address, automatic = false)
+                } else {
+                    CarLifeLauncher.open(this)
+                }
+            }
+        }, "carlife-manual-route")
+        manualCarLifeScan = scan
+        scan.start()
     }
 
     private fun recordCamryBootDraw() {
@@ -1515,9 +1558,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         else right.addView(space(16))
         if (CarLifeLauncher.isAvailable(this)) {
             right.addView(homeButton(getString(R.string.open_carlife), false) {
-                cancelPhoneScan()
-                startupHotspotCancelled = true
-                CarLifeLauncher.open(this)
+                openCarLife()
             }, matchButton(height = if (compact) 54 else 68))
             if (!compact) right.addView(label(getString(R.string.carlife_android_usb_hint), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
             else right.addView(space(12))

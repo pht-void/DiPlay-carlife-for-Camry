@@ -72,13 +72,17 @@ internal object CarLifeSession {
         }.onFailure { Log.w("CarLifeSession", "Release failed", it) }.getOrDefault(false)
     }
 
-    fun resumeTransport(sdk: Any, usb: Boolean, direct: Boolean) {
+    fun resumeTransport(sdk: Any, usb: Boolean, wireless: Boolean) {
         if (suspended) return
-        val type = sdk.javaClass.getMethod("getConnectionType").invoke(sdk)
-        if (usb && type != 2) {
-            sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 2)
-        } else if (stopped && !direct && sdk.javaClass.getMethod("isAttached").invoke(sdk) == false) {
-            sdk.javaClass.getMethod("connect").invoke(sdk)
+        val type = sdk.javaClass.getMethod("getConnectionType").invoke(sdk) as Int
+        val action = CarLifeStartup.transportAction(usb, wireless, stopped, type) {
+            sdk.javaClass.getMethod("isAttached").invoke(sdk) == true
+        }
+        when (action) {
+            CarLifeStartup.TransportAction.USB ->
+                sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 2)
+            CarLifeStartup.TransportAction.RESUME -> sdk.javaClass.getMethod("connect").invoke(sdk)
+            CarLifeStartup.TransportAction.NONE -> Unit
         }
         stopped = false
     }

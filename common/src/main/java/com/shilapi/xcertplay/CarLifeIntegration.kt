@@ -72,6 +72,8 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     private var directUntil = 0L
     private var wirelessMode = 9
     private var pendingPhone: String? = null
+    private var pendingHotspot = false
+    private var pendingAutomatic = true
     @Volatile private var foreground = false
     fun inForeground() = foreground
     private var initialized = false
@@ -99,6 +101,9 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         launching = false
         directUntil = 0L
         usbRequested = false
+        pendingPhone = null
+        pendingHotspot = false
+        pendingAutomatic = true
         return CarLifeSession.releaseForCarPlay()
     }
 
@@ -127,7 +132,11 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         }
         val requested = directUntil > SystemClock.elapsedRealtime()
         val phone = pendingPhone
+        val hotspot = pendingHotspot
+        val automatic = pendingAutomatic
         pendingPhone = null
+        pendingHotspot = false
+        pendingAutomatic = true
         val sdk = runCatching { receiver() }.getOrElse {
             directUntil = 0L
             usbRequested = false
@@ -136,13 +145,13 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         }
         runCatching {
             CarLifeSession.observe(sdk)
-            CarLifeSession.resumeTransport(sdk, usbRequested, requested)
+            CarLifeSession.resumeTransport(sdk, usbRequested, requested || hotspot)
         }.onFailure { Log.w("CarLifeRuntime", "Session setup failed", it) }
         usbRequested = false
         directUntil = 0L
-        if (!requested || CarPlayBackgroundSession.hasProjection()) return
-        if (phone != null && wirelessMode == 5) {
-            PioneerCarLife.begin(app, phone, sdk, false)
+        if ((!requested && !hotspot) || CarPlayBackgroundSession.hasProjection()) return
+        if (phone != null && hotspot) {
+            PioneerCarLife.begin(app, phone, sdk, false, automatic)
             return
         }
         runCatching {
@@ -151,7 +160,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
                 Class.forName("f9.k")).invoke(null, activity, wirelessMode, callback)
             Log.i("CarLifeRuntime", "Wireless mode requested=$wirelessMode")
         }.onFailure { Log.w("CarLifeRuntime", "Wireless mode unavailable", it) }
-        if (phone != null) PioneerCarLife.begin(app, phone, sdk, true)
+        if (phone != null) PioneerCarLife.begin(app, phone, sdk, true, automatic)
     }
 
     override fun onActivityPaused(activity: Activity) {
@@ -165,7 +174,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
 
     fun open(context: Context, direct: Boolean = false, usb: Boolean = false, hotspot: Boolean = false,
-        pioneerPhone: String? = null) {
+        pioneerPhone: String? = null, automatic: Boolean = true) {
         if (!isAvailable(context)) return
         if ((direct || hotspot) && (busy() || CarPlayBackgroundSession.hasProjection())) return
         if (launching) return
@@ -177,6 +186,8 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             PioneerCarLife.stop()
             CarLifeSession.activate()
             pendingPhone = pioneerPhone
+            pendingHotspot = hotspot && pioneerPhone != null
+            pendingAutomatic = automatic
             usbRequested = usb
             wirelessMode = if (hotspot) 5 else 9
             directUntil = if (direct || hotspot) SystemClock.elapsedRealtime() + 10_000L else 0L
@@ -192,6 +203,8 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             }.onFailure {
                 launching = false
                 directUntil = 0L
+                pendingPhone = null
+                pendingHotspot = false
                 Log.w("CarLifeRuntime", "Could not open CarLife", it)
             }
         }

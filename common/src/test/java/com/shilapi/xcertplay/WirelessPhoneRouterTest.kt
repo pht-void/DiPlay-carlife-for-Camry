@@ -1,6 +1,8 @@
 package com.shilapi.xcertplay
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WirelessPhoneRouterTest {
@@ -29,5 +31,13 @@ class WirelessPhoneRouterTest {
         assertEquals(false, WirelessPhoneRouter.useDirect(true, false))
         assertEquals(false, WirelessPhoneRouter.useDirect(false, true))
         assertEquals(false, WirelessPhoneRouter.useDirect(false, false))
+    }
+
+    @Test fun hotspotFallbackIsLimitedToPioneerCarLifeWithoutDirect() {
+        val carLife = WirelessPhoneRouter.Route.CARLIFE
+        assertTrue(WirelessPhoneRouter.shouldUseHotspot(true, carLife, direct = false))
+        assertFalse(WirelessPhoneRouter.shouldUseHotspot(false, carLife, direct = false))
+        assertFalse(WirelessPhoneRouter.shouldUseHotspot(true, WirelessPhoneRouter.Route.CARPLAY, false))
+        assertFalse(WirelessPhoneRouter.shouldUseHotspot(true, carLife, direct = true))
     }
 }
