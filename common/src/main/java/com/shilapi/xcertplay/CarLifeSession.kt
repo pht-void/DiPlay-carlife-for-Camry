@@ -47,6 +47,7 @@ internal object CarLifeSession {
 
     @JvmStatic fun manualDisconnect() {
         intentional = true
+        PioneerCarLife.stop()
         cancel()
     }
 
@@ -59,6 +60,7 @@ internal object CarLifeSession {
     fun releaseForCarPlay(): Boolean {
         if (suspended && stopped) return true
         suspended = true
+        PioneerCarLife.stop()
         cancel()
         CarLifeAudio.release()
         CarLifeNavigation.release()
@@ -135,6 +137,7 @@ internal object CarLifeSession {
             "onConnectionDetached" -> {
                 val previous = established ?: return
                 established = null
+                PioneerCarLife.detached(previous)
                 if (previous == CarLifeTransport.WIFI_DIRECT && !suspended && !intentional) {
                     reconnectUntil = SystemClock.elapsedRealtime() + 60_000
                     CarLifeDirect.disconnected()
@@ -153,6 +156,7 @@ internal object CarLifeSession {
                 }
                 if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established()
                 activate()
+                PioneerCarLife.connected(transport)
                 if (transport == established) return
                 established = transport
                 if (transport == CarLifeTransport.WIFI_DIRECT || transport == CarLifeTransport.WIFI_HOTSPOT) {

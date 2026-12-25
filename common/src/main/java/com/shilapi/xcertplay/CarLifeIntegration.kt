@@ -71,6 +71,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
 
     private var directUntil = 0L
     private var wirelessMode = 9
+    private var pendingPhone: String? = null
     @Volatile private var foreground = false
     fun inForeground() = foreground
     private var initialized = false
@@ -125,20 +126,32 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             return
         }
         val requested = directUntil > SystemClock.elapsedRealtime()
+        val phone = pendingPhone
+        pendingPhone = null
+        val sdk = runCatching { receiver() }.getOrElse {
+            directUntil = 0L
+            usbRequested = false
+            Log.w("CarLifeRuntime", "Receiver unavailable", it)
+            return
+        }
         runCatching {
-            val sdk = receiver()
             CarLifeSession.observe(sdk)
             CarLifeSession.resumeTransport(sdk, usbRequested, requested)
         }.onFailure { Log.w("CarLifeRuntime", "Session setup failed", it) }
         usbRequested = false
         directUntil = 0L
         if (!requested || CarPlayBackgroundSession.hasProjection()) return
+        if (phone != null && wirelessMode == 5) {
+            PioneerCarLife.begin(app, phone, sdk, false)
+            return
+        }
         runCatching {
             val callback = Class.forName("m7.l").getConstructor(Int::class.javaPrimitiveType).newInstance(2)
             Class.forName("m7.g0").getMethod("a", Activity::class.java, Int::class.javaPrimitiveType,
                 Class.forName("f9.k")).invoke(null, activity, wirelessMode, callback)
             Log.i("CarLifeRuntime", "Wireless mode requested=$wirelessMode")
         }.onFailure { Log.w("CarLifeRuntime", "Wireless mode unavailable", it) }
+        if (phone != null) PioneerCarLife.begin(app, phone, sdk, true)
     }
 
     override fun onActivityPaused(activity: Activity) {
@@ -151,7 +164,8 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     override fun onActivityDestroyed(activity: Activity) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
 
-    fun open(context: Context, direct: Boolean = false, usb: Boolean = false, hotspot: Boolean = false) {
+    fun open(context: Context, direct: Boolean = false, usb: Boolean = false, hotspot: Boolean = false,
+        pioneerPhone: String? = null) {
         if (!isAvailable(context)) return
         if ((direct || hotspot) && (busy() || CarPlayBackgroundSession.hasProjection())) return
         if (launching) return
@@ -160,7 +174,9 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         val app = context.applicationContext
         val launch = launch@{
             if (ticket != launchGeneration) return@launch
+            PioneerCarLife.stop()
             CarLifeSession.activate()
+            pendingPhone = pioneerPhone
             usbRequested = usb
             wirelessMode = if (hotspot) 5 else 9
             directUntil = if (direct || hotspot) SystemClock.elapsedRealtime() + 10_000L else 0L

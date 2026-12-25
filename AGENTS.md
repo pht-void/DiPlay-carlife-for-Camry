@@ -27,6 +27,17 @@ Lint baselines (`common/`, `shared/`, `pioneer-adapter/`) freeze legacy findings
 
 Set `ANDROID_HOME` or `local.properties` if Gradle cannot find the SDK.
 
+## Camry MFi identity
+
+Every installable full, dual-protocol, or release APK MUST use the user-supplied Camry MFi
+identity provisioned at `.private/runtime-assets/offline-mfi/` (`certificate.p7b` and
+`identity.pk8`). Do not substitute the upstream DiPlay identity. A configured
+`DIPLAY_AUTH_ASSETS_DIR` or an authentication-bearing base APK is acceptable only when both
+files are byte-identical to the Camry identity.
+
+Builds made with `-PdiplaySourceOnly=true` stay authentication-free and are validation-only
+artifacts. Do not deliver them as full or dual-protocol packages.
+
 ## Shared root service and IPC
 
 All Camry features that need root assistance MUST reuse `PioneerRootSession.request(...)` and

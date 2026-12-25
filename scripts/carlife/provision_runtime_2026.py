@@ -21,6 +21,10 @@ SHADED_PREFIXES = (
     ("kotlin.", "carlife.kotlin."),
 )
 
+EXCLUDED_SERVICE_IMPLEMENTATIONS = {
+    "t7.e": {"n7.c"},
+}
+
 
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -187,6 +191,12 @@ def main() -> None:
                         if line.strip()
                     ]
                     target_name = f"META-INF/services/{target_suffix}"
+                    excluded = EXCLUDED_SERVICE_IMPLEMENTATIONS.get(
+                        target_suffix, set()
+                    )
+                    lines = [line for line in lines if line not in excluded]
+                    if not lines:
+                        continue
                     if same_entry(base, target_name, data):
                         continue
                     target = args.output / target_name

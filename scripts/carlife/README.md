@@ -51,6 +51,14 @@ stores native libraries uncompressed (`extractNativeLibs=false`), runs
 signatures. The result is `.private/carlife/output/DiPlay-CarLife-2026-debug.apk`.
 Pass `--keystore`, `--ks-alias`, `--ks-pass` and `--key-pass` for another key.
 
+The source-only command above produces a validation package without MFi
+authentication. For an installable full or dual-protocol package, provision the
+user-supplied Camry identity at `.private/runtime-assets/offline-mfi/` and use
+the normal build without `-PdiplaySourceOnly=true`; the default full build
+includes those two files automatically. Package with the CarLife runtime
+selected for that release, then verify that both authentication entries and the
+expected runtime are present before delivery.
+
 ## Overlay onto an auth-bearing APK
 
 When a CarLife-enabled build must keep authentication assets already present in

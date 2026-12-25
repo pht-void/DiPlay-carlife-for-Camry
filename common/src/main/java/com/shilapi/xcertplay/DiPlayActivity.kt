@@ -1020,7 +1020,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 if (route == WirelessPhoneRouter.Route.CARLIFE) {
                     if (ticket == null || ticket != CarLifeSession.usbTicket()) return@post
                     startupHotspotCancelled = true
-                    CarLifeLauncher.open(this, direct = !hotspot, hotspot = hotspot)
+                    CarLifeLauncher.open(this, direct = !hotspot, hotspot = hotspot,
+                        pioneerPhone = if (pioneer) phones.single().address else null)
                 } else if (route == WirelessPhoneRouter.Route.CARPLAY) {
                     if (setupError != null) return@post
                     if (selected == null && phones.size == 1) {
@@ -1254,10 +1255,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         renderedSettingsCategory = settingsCategory.takeIf { page == "settings" }
         if (!appearanceOnly) {
             root.post {
-                if (page == "home") showOfficialSourceNoticeIfNeeded()
-                if (officialSourceNoticeDialog?.isShowing != true) {
-                    showPendingUpdateSecurityNoticeIfNeeded()
-                }
+                showPendingUpdateSecurityNoticeIfNeeded()
             }
         }
         refreshStatus()

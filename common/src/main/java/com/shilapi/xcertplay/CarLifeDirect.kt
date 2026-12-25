@@ -42,7 +42,7 @@ internal object CarLifeDirect {
         val now = SystemClock.elapsedRealtime()
         if (now < window.next) return false
         return runCatching {
-            if (device.bondState != BluetoothDevice.BOND_BONDED ||
+            if (!PioneerCarLife.accepts(device.address) || device.bondState != BluetoothDevice.BOND_BONDED ||
                 device.bluetoothClass?.majorDeviceClass != BluetoothClass.Device.Major.PHONE) return false
             val last = prefs.getString("lastPhone", null)
             if (last != null) {
@@ -64,6 +64,7 @@ internal object CarLifeDirect {
         val ticket = CarLifeSession.usbTicket() ?: return
         main.post {
             if (ticket != CarLifeSession.usbTicket() || current?.socket === socket) return@post
+            if (!PioneerCarLife.accepts(socket.remoteDevice.address)) return@post
             val manager = app.getSystemService(WifiP2pManager::class.java) ?: return@post
             cancel()
             val attempt = Attempt(socket, channel, manager, ticket)

@@ -1,0 +1,195 @@
+package com.shilapi.xcertplay
+
+import android.content.Context
+import android.hardware.usb.UsbManager
+import android.os.Handler
+import android.os.Looper
+import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
+import com.shilapi.xcertplay.pioneer.PioneerUsbPolicy
+import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleHotspot
+import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless
+import java.util.concurrent.Executors
+
+internal object PioneerCarLife {
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+    private val worker by lazy { Executors.newSingleThreadExecutor { Thread(it, "carlife-vehicle-ap") } }
+    @Volatile private var current: Attempt? = null
+
+    fun accepts(address: String): Boolean = current?.let {
+        !it.switching && it.phone.equals(address, true)
+    } ?: true
+
+    fun begin(app: Context, phone: String, sdk: Any, direct: Boolean) {
+        stop()
+        if (!PioneerUsbPolicy.matchesModel() || !PioneerVehicleWireless.supported() ||
+            !CarLifeDirect.validAddress(phone) || CarLifeSession.usbTicket() == null) return
+        val attempt = Attempt(app, phone, sdk)
+        current = attempt
+        attempt.arm(if (direct) 45_000L else 0L, direct)
+    }
+
+    fun stop() {
+        val attempt = current ?: return
+        current = null
+        main.removeCallbacks(attempt)
+        worker.execute { attempt.release() }
+    }
+
+    fun connected(transport: CarLifeTransport) {
+        val attempt = current ?: return
+        main.removeCallbacks(attempt)
+        if (transport == CarLifeTransport.USB ||
+            (transport == CarLifeTransport.WIFI_DIRECT && attempt.switching)) stop()
+    }
+
+    fun detached(transport: CarLifeTransport) {
+        val direct = transport == CarLifeTransport.WIFI_DIRECT
+        if (CarLifeSession.usbTicket() != null) current?.arm(if (direct) 60_000L else 90_000L, direct)
+    }
+
+    private class Attempt(val app: Context, val phone: String, val sdk: Any) : Runnable {
+        @Volatile var switching = false
+        @Volatile private var ticket: Long? = null
+        private var initialMode = 0
+        private var allowDirect = false
+        private var deferred = false
+        private var hotspot: PioneerVehicleHotspot? = null
+
+        fun arm(delay: Long, direct: Boolean = false) {
+            ticket = CarLifeSession.usbTicket()
+            initialMode = mode()
+            allowDirect = direct
+            deferred = false
+            main.removeCallbacks(this)
+            main.postDelayed(this, delay)
+            WirelessPhoneRouter.record("hotspotPending=$switching timeoutMs=$delay")
+        }
+
+        fun release() {
+            runCatching { hotspot?.close() }.onFailure {
+                WirelessPhoneRouter.record("AP release failed " + it.javaClass.simpleName)
+            }
+            hotspot = null
+        }
+
+        private fun cancelled(expected: Long) = current !== this || expected != ticket ||
+            expected != CarLifeSession.usbTicket()
+
+        private fun mode() = runCatching {
+            sdk.javaClass.getMethod("getFeature", String::class.java, Int::class.javaPrimitiveType)
+                .invoke(sdk, "CONNECT_TYPE", 0) as Int
+        }.getOrDefault(-1)
+
+        private fun idle(): Boolean = !CarPlayBackgroundSession.hasSession() && runCatching {
+            DiPlayPreferences.autoConnect(app) && DiPlayPreferences.autoConnectWireless(app) &&
+                canSwitch(initialMode, mode(), allowDirect, ticket, CarLifeSession.usbTicket()) &&
+                AirPlayPersistence.loadWirelessHotspotMode(app) == WirelessHotspotMode.PIONEER_VEHICLE &&
+                PioneerVehicleWireless.supported() &&
+                sdk.javaClass.getMethod("isAttached").invoke(sdk) == false &&
+                sdk.javaClass.getMethod("isConnected").invoke(sdk) == false &&
+                app.getSystemService(UsbManager::class.java)?.deviceList?.values?.none {
+                    CarLifeUsbMatcher.classify(it) != CarLifeUsbMatcher.Result.IGNORE
+                } == true
+        }.getOrDefault(false)
+
+        private fun samePhone() = matchesTarget(phone, PioneerVehicleWireless.phones())
+
+        override fun run() {
+            if (current !== this) return
+            val expected = ticket ?: return stop()
+            if (cancelled(expected)) return
+            val connected = runCatching { sdk.javaClass.getMethod("isConnected").invoke(sdk) == true }
+                .getOrDefault(false)
+            val attached = runCatching { sdk.javaClass.getMethod("isAttached").invoke(sdk) == true }
+                .getOrDefault(false)
+            when (deadline(connected, attached, deferred, switching)) {
+                Deadline.KEEP -> {
+                    WirelessPhoneRouter.record("SDK connected at deadline")
+                    return
+                }
+                Deadline.GRACE -> {
+                    deferred = true
+                    WirelessPhoneRouter.record("SDK attached, allowing 15s for handshake")
+                    main.postDelayed(this, 15_000L)
+                    return
+                }
+                Deadline.RELEASE -> {
+                    WirelessPhoneRouter.record("AP wait expired")
+                    stop()
+                    return
+                }
+                Deadline.CHECK_PHONE -> Unit
+            }
+            if (!idle()) {
+                WirelessPhoneRouter.record("fallback skipped: route changed or transport busy")
+                stop()
+                return
+            }
+            worker.execute {
+                try {
+                    if (cancelled(expected)) return@execute
+                    check(samePhone())
+                    main.post {
+                        if (cancelled(expected)) return@post
+                        if (!idle()) return@post stop()
+                        switching = true
+                        CarLifeDirect.cancel()
+                        worker.execute { startHotspot(expected) }
+                    }
+                } catch (failure: Exception) {
+                    failed(expected, failure)
+                }
+            }
+        }
+
+        private fun startHotspot(expected: Long) {
+            try {
+                if (cancelled(expected)) return
+                WirelessPhoneRouter.record("preparing Pioneer AP")
+                val manager = PioneerVehicleHotspot(app, { cancelled(expected) }, {})
+                hotspot = manager
+                manager.start(30_000L)
+                manager.validateReady()
+                check(!cancelled(expected) && samePhone())
+                main.post {
+                    if (cancelled(expected)) return@post
+                    if (!idle()) return@post stop()
+                    arm(90_000L)
+                    runCatching {
+                        sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 5)
+                        WirelessPhoneRouter.record("AP ready, waiting for CarLife")
+                    }.onFailure { failed(expected, it) }
+                }
+            } catch (failure: Exception) {
+                failed(expected, failure)
+            }
+        }
+
+        private fun failed(expected: Long, failure: Throwable) {
+            main.post {
+                if (!cancelled(expected)) {
+                    WirelessPhoneRouter.record("AP cancelled or failed " + failure.javaClass.simpleName)
+                    stop()
+                }
+            }
+        }
+    }
+
+    internal enum class Deadline { KEEP, GRACE, RELEASE, CHECK_PHONE }
+
+    internal fun deadline(connected: Boolean, attached: Boolean, deferred: Boolean, hotspot: Boolean) = when {
+        connected -> Deadline.KEEP
+        attached && !deferred -> Deadline.GRACE
+        hotspot -> Deadline.RELEASE
+        else -> Deadline.CHECK_PHONE
+    }
+
+    internal fun canSwitch(initial: Int, live: Int, direct: Boolean, ticket: Long?, active: Long?): Boolean =
+        ticket != null && ticket == active && initial >= 0 && (live == initial || (direct && live == 9))
+
+    internal fun matchesTarget(address: String, phones: List<PioneerVehicleWireless.Phone>): Boolean {
+        val target = phones.singleOrNull { it.connected } ?: return false
+        return target.address.equals(address, true) && !target.appleSerial &&
+            PhoneProfiles.hint(target.name, false) != PhoneProfiles.Hint.APPLE_NAME
+    }
+}

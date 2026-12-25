@@ -1,10 +1,22 @@
 # DiPlay
 
-## 凯美瑞车机适配版（本仓库重点）
+## 凯美瑞 A 导航双互联适配版（本仓库重点）
 
-> **本仓库面向丰田凯美瑞先锋车机，提供与原车操作相结合的 CarPlay 体验。** 基于 DiPlay，针对车机连接、声音通道、方向盘按键和日夜模式进行适配，并与原车爱趣听（WeCarFlow）协同工作。
+> **本仓库 fork 自 [ppxpp/DiPlay-for-Camry](https://github.com/ppxpp/DiPlay-for-Camry)（八代半凯美瑞 A 导航 / 鹰眼包适配项目），在保留原有凯美瑞适配的基础上，扩展为安卓 + 苹果双支持互联：iPhone 走 DiPlay / CarPlay，安卓手机走百度 CarLife。**
 
-应用名为 **DiPlay-凯美瑞A导航**，包名为 `com.gtmc.app.fengyunyx.b819`，基于上游 **v0.2.21**。通过原车按键控制音乐、跟随车机切换白天和黑夜，并在使用 CarPlay 时协调爱趣听的播放行为，减少两个应用争抢声音的情况。
+应用名为 **DiPlay-凯美瑞A导航**，包名为 `com.gtmc.app.fengyunyx.b819`，基于 DiPlay 上游 **v0.2.21**。本分支与上游保持同步，针对丰田凯美瑞先锋车机适配车机连接、声音通道、方向盘按键和日夜模式，并与原车爱趣听（WeCarFlow）协同工作。
+
+### 双互联能力
+
+| 能力 | 说明 |
+| --- | --- |
+| 苹果手机互联（CarPlay） | iPhone 通过有线或无线连接车机，由 DiPlay 提供 CarPlay 投屏与音频。 |
+| 安卓手机互联（CarLife） | 安卓手机通过 USB 或无线连接车机，由百度 CarLife 提供互联投屏。 |
+| 自动识别分流 | 接入 USB 时按设备特征识别：安卓手机启动 CarLife，iPhone 启动 DiPlay；U 盘、键鼠、打印机等普通 USB 外设不触发启动。 |
+| 无线自动唤醒 | 保留原有 WiFi 连接后自动唤醒逻辑，并按设备类型分流。 |
+| 鹰眼车灯 | 沿用鹰眼包版本的车灯联动功能。 |
+| 自定义壁纸 | 沿用鹰眼包版本的自定义壁纸功能。 |
+| HUD | 支持先锋车机 CarPlay 导航 HUD 与仪表接入，详见 [HUD 说明](docs/PIONEER_NAVIGATION_HUD.md)。 |
 
 ### 凯美瑞适配功能
 
@@ -24,6 +36,21 @@
 **关闭提醒窗口不会解除播放保护。** 勾选“本次不再提示”后，爱趣听主进程重启前不再弹出；只退到后台或断开后重新连接 CarPlay，不会清除这项选择。
 
 本分支最低支持 Android 6.0（API23），DiPlay 与配套 WeCarFlow 使用共用签名。适配范围为凯美瑞先锋车机，具体兼容性取决于车型、车机固件和 iPhone 系统版本。配套项目说明见 [WeCarFlow](wecarflow/README.md)。 车机开机后拉起 DiPlay 的配套安装包见 [开机启动助手](boot-launcher/README.md)。
+
+### 同步本仓库（中国大陆网络）
+
+直连 `github.com` 较慢时，可使用 GitHub 镜像加速（仅用于拉取，推送请使用直连或代理，勿在镜像上提交账号凭据）：
+
+```bash
+# 浅克隆（只取最新提交，节省流量）
+git clone --depth 1 --single-branch https://gh-proxy.org/https://github.com/pht-void/DiPlay-carlife-for-Camry.git
+
+# 或配置全局镜像：所有 https://github.com/ 请求自动改写为镜像地址
+git config --global url."https://gh-proxy.org/https://github.com/".insteadOf "https://github.com/"
+git config --global --unset url."https://gh-proxy.org/https://github.com/".insteadOf   # 取消
+```
+
+备用镜像：`https://ghproxy.net/`、`https://gh-proxy.com/`（前缀用法相同）。
 
 **下方为上游项目介绍。** 其中比亚迪支持范围、`com.shihab.diplay` 包名、官方下载及问题反馈入口均属于上游；凯美瑞适配版请以本节说明为准。
 

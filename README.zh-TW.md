@@ -1,6 +1,6 @@
 # DiPlay
 
-> **凱美瑞適配分支：** 本倉庫面向凱美瑞先鋒車機，提供原車按鍵、日夜同步與 `wecarflow/` 播放保護橋接，支援 Android 6.0（API23）。以下比亞迪支援範圍為上游專案說明。目前上游基線為 v0.2.21。
+> **凱美瑞 A 導航雙互聯適配分支：** 本倉庫 fork 自 [ppxpp/DiPlay-for-Camry](https://github.com/ppxpp/DiPlay-for-Camry)，面向凱美瑞先鋒車機，提供原車按鍵、日夜同步與 `wecarflow/` 播放保護橋接，支援 Android 6.0（API23）。本分支擴展為安卓 + 蘋果雙支援互聯：iPhone 走 DiPlay / CarPlay，安卓手機走百度 CarLife，並沿用鷹眼包的鷹眼車燈、自訂壁紙與 HUD 功能。以下比亞迪支援範圍為上游專案說明。目前上游基線為 v0.2.21。
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
