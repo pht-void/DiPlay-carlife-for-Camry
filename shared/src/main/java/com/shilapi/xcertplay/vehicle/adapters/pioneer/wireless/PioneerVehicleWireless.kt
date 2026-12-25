@@ -8,7 +8,7 @@ import com.shilapi.xcertplay.transport.BlockingDuplexByteStream
 
 /** This backend never replaces a standard Bluetooth path unless explicitly selected. */
 object PioneerVehicleWireless {
-    data class Phone(val name: String, val address: String)
+    data class Phone(val name: String, val address: String, val connected: Boolean, val appleSerial: Boolean)
     fun supported(): Boolean = com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled()
     /** Passive diagnostic snapshot: no adapter initialization, native callbacks or recovery. */
     fun diagnosticSnapshot(target: String?): String {
@@ -19,6 +19,15 @@ object PioneerVehicleWireless {
         PioneerBlueforceNative.verifyRuntime()
         check(supported()) { "Camry A-navigation adaptation is disabled" }
         return PioneerBluetoothSnapshot().phones()
+    }
+    fun awaitConnectedPhones(context: Context): List<Phone> {
+        val worker = Thread.currentThread()
+        var connected = emptyList<Phone>()
+        PioneerBluetoothWait.await(context, connected = {
+            connected = phones().filter { it.connected }
+            connected.isNotEmpty()
+        }, cancelled = { worker.isInterrupted }, waiting = {}, log = {})
+        return connected
     }
     fun preflight(context: Context, target: String?, cancelled: AtomicBoolean, log: (String) -> Unit, waiting: () -> Unit = {}, initialState: (Boolean) -> Unit = {}) {
         check(supported()) { "Camry A-navigation adaptation is disabled" }

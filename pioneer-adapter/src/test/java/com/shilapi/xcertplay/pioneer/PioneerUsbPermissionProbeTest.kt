@@ -17,6 +17,13 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [25], manifest = Config.NONE)
 class PioneerUsbPermissionProbeTest {
+    @Test fun carLifeFilterRejectsAppleAndUnrelatedUsbProducts() {
+        assertTrue(PioneerUsbPermissionHelper.hasCarLifeFilter(0x18d1, 0x4e11))
+        assertTrue(PioneerUsbPermissionHelper.hasCarLifeFilter(0x18d1, 0x2d01))
+        assertFalse(PioneerUsbPermissionHelper.hasCarLifeFilter(0x18d1, 0x2d02))
+        assertFalse(PioneerUsbPermissionHelper.hasCarLifeFilter(0x05ac, 0x2d01))
+        assertFalse(PioneerUsbPermissionHelper.isCarLifePhone(device("/dev/bus/usb/001/001", "apple")))
+    }
     private val context get() = RuntimeEnvironment.getApplication()
     @After fun clean() { context.getSharedPreferences("pioneer-debug", 0).edit().clear().commit() }
 

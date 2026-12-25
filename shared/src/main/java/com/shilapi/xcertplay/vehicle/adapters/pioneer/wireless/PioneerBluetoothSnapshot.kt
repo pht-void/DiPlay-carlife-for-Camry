@@ -109,8 +109,14 @@ internal class PioneerBluetoothSnapshot(private val log: (String) -> Unit = {},
         }
     }
 
-    fun phones(): List<PioneerVehicleWireless.Phone> = devices().map {
-        PioneerVehicleWireless.Phone(string(75,it.handle).orEmpty().ifBlank { "iPhone" },it.address)
+    fun phones(): List<PioneerVehicleWireless.Phone> = devices().map { device ->
+        val name = string(75, device.handle).orEmpty()
+        val connected = read(65, device.handle) { it.dataAvail() == 4 && it.readInt() == 1 } == true
+        val profiles = if (connected) read(80, device.handle) {
+            if (it.dataAvail() == 4) it.readInt().coerceAtLeast(0) else 0
+        } ?: 0 else 0
+        PioneerVehicleWireless.Phone(name, device.address, ready(connected, profiles),
+            PioneerAppleSerialProfilePolicy.hasAppleSerial(profiles))
     }
 
     fun connectedAddress(target: String?): String? {

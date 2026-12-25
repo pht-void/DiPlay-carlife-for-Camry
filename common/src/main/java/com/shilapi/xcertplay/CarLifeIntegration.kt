@@ -1,0 +1,190 @@
+package com.shilapi.xcertplay
+
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import android.os.SystemClock
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+
+/** Builds one normal Application while initializing CarLife only when its runtime is packaged. */
+class CamryApplication : Application() {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        CarLifeRuntime.attach(base)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        CarLifeDirect.install(this)
+        CarLifeRuntime.create()
+        if (CarLifeLauncher.isAvailable(this)) {
+            CarLifeLauncher.install(this)
+            CarLifeAudio.install(this)
+            CarLifeNavigation.install(this)
+        }
+    }
+}
+
+private object CarLifeRuntime {
+    private const val TAG = "CarLifeRuntime"
+    private const val APPLICATION_CLASS =
+        "com.muyetuge.carlifevehicle.application.MainApplication"
+
+    private var delegate: Application? = null
+    private var failed = false
+
+    @Synchronized
+    fun attach(context: Context) {
+        if (delegate != null || failed) return
+        runCatching {
+            val type = Class.forName(APPLICATION_CLASS, true, context.classLoader)
+            val instance = type.getDeclaredConstructor().newInstance() as Application
+            val attach = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attach.isAccessible = true
+            attach.invoke(instance, context)
+            delegate = instance
+        }.onFailure {
+            failed = true
+            Log.w(TAG, "CarLife runtime is not packaged", it)
+        }
+    }
+
+    @Synchronized
+    fun create() {
+        val instance = delegate ?: return
+        runCatching { instance.onCreate() }
+            .onFailure { Log.e(TAG, "CarLife initialization failed", it) }
+    }
+}
+
+internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
+    private const val ACTIVITY_CLASS =
+        "com.muyetuge.carlifevehicle.activity.MainActivity"
+
+    fun isAvailable(context: Context): Boolean =
+        runCatching { Class.forName(ACTIVITY_CLASS, false, context.classLoader) }.isSuccess
+
+    private var directUntil = 0L
+    private var wirelessMode = 9
+    @Volatile private var foreground = false
+    fun inForeground() = foreground
+    private var initialized = false
+    private var launchGeneration = 0L
+    private var launching = false
+    private var usbRequested = false
+    private lateinit var app: Application
+
+    fun install(application: Application) {
+        app = application
+        app.registerActivityLifecycleCallbacks(this)
+    }
+
+    fun showProjection() {
+        if (foreground || launching || CarPlayBackgroundSession.hasProjection()) return
+        runCatching {
+            app.startActivity(Intent().setClassName(app.packageName, ACTIVITY_CLASS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            Log.i("CarLifeRuntime", "Projection foreground requested")
+        }.onFailure { Log.w("CarLifeRuntime", "Projection foreground failed", it) }
+    }
+
+    fun switchToCarPlay(): Boolean {
+        launchGeneration++
+        launching = false
+        directUntil = 0L
+        usbRequested = false
+        return CarLifeSession.releaseForCarPlay()
+    }
+
+    private fun receiver(): Any = Class.forName("com.baidu.carlife.sdk.receiver.CarLife")
+        .getMethod("receiver").invoke(null)!!
+
+    fun busy(): Boolean {
+        if (launching || foreground || directUntil > SystemClock.elapsedRealtime()) return true
+        if (!initialized) return false
+        return runCatching {
+            val sdk = receiver()
+            sdk.javaClass.getMethod("isAttached").invoke(sdk) == true ||
+                sdk.javaClass.getMethod("isConnected").invoke(sdk) == true
+        }.getOrDefault(true)
+    }
+
+    override fun onActivityResumed(activity: Activity) {
+        if (activity.javaClass.name != ACTIVITY_CLASS) return
+        foreground = true
+        Log.i("CarLifeRuntime", "Projection activity resumed")
+        launching = false
+        initialized = true
+        if (!CarLifeSession.allowed() || CarPlayBackgroundSession.hasProjection()) {
+            activity.finish()
+            return
+        }
+        val requested = directUntil > SystemClock.elapsedRealtime()
+        runCatching {
+            val sdk = receiver()
+            CarLifeSession.observe(sdk)
+            CarLifeSession.resumeTransport(sdk, usbRequested, requested)
+        }.onFailure { Log.w("CarLifeRuntime", "Session setup failed", it) }
+        usbRequested = false
+        directUntil = 0L
+        if (!requested || CarPlayBackgroundSession.hasProjection()) return
+        runCatching {
+            val callback = Class.forName("m7.l").getConstructor(Int::class.javaPrimitiveType).newInstance(2)
+            Class.forName("m7.g0").getMethod("a", Activity::class.java, Int::class.javaPrimitiveType,
+                Class.forName("f9.k")).invoke(null, activity, wirelessMode, callback)
+            Log.i("CarLifeRuntime", "Wireless mode requested=$wirelessMode")
+        }.onFailure { Log.w("CarLifeRuntime", "Wireless mode unavailable", it) }
+    }
+
+    override fun onActivityPaused(activity: Activity) {
+        if (activity.javaClass.name == ACTIVITY_CLASS) foreground = false
+    }
+
+    override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+    override fun onActivityStarted(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivityDestroyed(activity: Activity) = Unit
+    override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+
+    fun open(context: Context, direct: Boolean = false, usb: Boolean = false, hotspot: Boolean = false) {
+        if (!isAvailable(context)) return
+        if ((direct || hotspot) && (busy() || CarPlayBackgroundSession.hasProjection())) return
+        if (launching) return
+        launching = true
+        val ticket = ++launchGeneration
+        val app = context.applicationContext
+        val launch = launch@{
+            if (ticket != launchGeneration) return@launch
+            CarLifeSession.activate()
+            usbRequested = usb
+            wirelessMode = if (hotspot) 5 else 9
+            directUntil = if (direct || hotspot) SystemClock.elapsedRealtime() + 10_000L else 0L
+            runCatching {
+                app.startActivity(
+                    Intent()
+                        .setClassName(app.packageName, ACTIVITY_CLASS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                )
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (ticket == launchGeneration) launching = false
+                }, 10_000L)
+            }.onFailure {
+                launching = false
+                directUntil = 0L
+                Log.w("CarLifeRuntime", "Could not open CarLife", it)
+            }
+        }
+        if (CarPlayBackgroundSession.hasProjection()) {
+            CarPlayBackgroundSession.stopForCarLife {
+                Handler(Looper.getMainLooper()).post { launch() }
+            }
+        } else {
+            launch()
+        }
+    }
+}

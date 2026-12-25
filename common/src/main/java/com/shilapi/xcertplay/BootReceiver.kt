@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.IntentCompat
 import com.shilapi.xcertplay.analytics.ConnectionAnalytics
 import com.shilapi.xcertplay.pioneer.CamryAdaptation
 import com.shilapi.xcertplay.pioneer.CamryApplicationDefaults
@@ -23,6 +24,12 @@ import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFreq
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            val device = IntentCompat.getParcelableExtra(
+                intent,
+                UsbManager.EXTRA_DEVICE,
+                android.hardware.usb.UsbDevice::class.java,
+            )
+            if (device != null && CarLifeUsbMatcher.isClearlyAndroid(device)) return
             if (!gateReady() && intent.hasExtra(UsbManager.EXTRA_DEVICE)) {
                 prepareBootAp(context, "usb_attached")
                 if (!usbBootRequested && !bootLaunchDispatched && gateApplies(context) &&

@@ -923,6 +923,10 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isIphoneUsbAttachment(intent) && CarLifeLauncher.busy()) {
+            finish()
+            return
+        }
         com.shilapi.xcertplay.analytics.Analytics.startIfAllowed(applicationContext)
         val startupNs = System.nanoTime()
         com.shilapi.xcertplay.pioneer.PioneerConnectionTrace.appStart()
@@ -952,6 +956,10 @@ class CarPlayHostActivity : ComponentActivity() {
         if (runCatching { DiPlayBootstrap.ensure(this, AirPlayPersistence.loadMfiTarget(this)) }.isFailure) {
             OwnScreenStart.start(this, Intent(this, DiPlayActivity::class.java), ::appendLog)
             finish(); return
+        }
+        if (!CarLifeLauncher.switchToCarPlay()) {
+            finish()
+            return
         }
         CarPlayBackgroundSession.markHost(this)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -7633,6 +7641,12 @@ internal object CarPlayBackgroundSession {
     @Synchronized fun isOwner(candidate: Any): Boolean = owner === candidate
     @Synchronized fun hasSession(): Boolean = stopAction != null || stopping
     private val stopWaiters = mutableListOf<() -> Unit>()
+
+    fun stopForCarLife(completion: () -> Unit) {
+        val host = hostActivity?.get()
+        if (host != null && !host.isFinishing && !host.isDestroyed) host.finish()
+        stop(completion)
+    }
 
     fun stop(completion: () -> Unit = {}) {
         val action: (((() -> Unit)) -> Unit)?

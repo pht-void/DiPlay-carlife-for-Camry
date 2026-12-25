@@ -21,6 +21,7 @@ class PioneerUsbAttachReceiver : BroadcastReceiver() {
         if (attached.vendorId != 0x05ac) return
         val live = context.getSystemService(UsbManager::class.java)?.deviceList?.get(attached.deviceName) ?: return
         if (live.deviceId != attached.deviceId || live.vendorId != attached.vendorId || live.productId != attached.productId) return
+        if (CarLifeUsbMatcher.classify(live) != CarLifeUsbMatcher.Result.APPLE) return
         runCatching {
             context.startActivity(Intent(context, CarPlayHostActivity::class.java)
                 .setAction(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, live)

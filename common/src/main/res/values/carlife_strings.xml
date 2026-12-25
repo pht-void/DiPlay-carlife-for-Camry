@@ -1,0 +1,4 @@
+<resources>
+    <string name="open_carlife">Open CarLife</string>
+    <string name="carlife_android_usb_hint">Connect an Android phone over USB to start CarLife automatically.</string>
+</resources>

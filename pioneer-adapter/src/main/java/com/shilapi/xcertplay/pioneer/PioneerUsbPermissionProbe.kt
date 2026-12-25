@@ -37,21 +37,30 @@ object PioneerUsbPermissionProbe {
     }
 
     /** Connection worker only: reuse an existing USB authorization when available. */
-    fun grantForConnection(context: Context, device: UsbDevice, stillCurrent: () -> Boolean): JSONObject {
+    fun grantForConnection(context: Context, device: UsbDevice, stillCurrent: () -> Boolean): JSONObject =
+        grantForConnection(context, device, false, stillCurrent)
+
+    fun grantForCarLife(context: Context, device: UsbDevice, stillCurrent: () -> Boolean): JSONObject {
+        check(PioneerUsbPolicy.matchesModel() && CamryAdaptation.enabled(context))
+        return grantForConnection(context, device, true, stillCurrent)
+    }
+
+    private fun grantForConnection(context: Context, device: UsbDevice, carLife: Boolean, stillCurrent: () -> Boolean): JSONObject {
         check(PioneerUsbPolicy.matchesDevice() && !holdsRequests(context)) { "Automatic USB grant unavailable or held" }
         val app = context.applicationContext
         val usb = app.getSystemService(UsbManager::class.java)
-        val identity = PioneerUsbPermissionHelper.identity(device)
-        return execute(app, "AUTO_GRANT", device.deviceName) {
+        val identity = PioneerUsbPermissionHelper.identity(device, carLife)
+        return execute(app, "AUTO_GRANT", device.deviceName, carLife) {
             stillCurrent() && !holdsRequests(app) && runCatching {
                 usb.deviceList[device.deviceName]?.let {
-                    it.deviceId == device.deviceId && PioneerUsbPermissionHelper.identity(it) == identity
+                    it.deviceId == device.deviceId && PioneerUsbPermissionHelper.identity(it, carLife) == identity
                 } == true
             }.getOrDefault(false)
         }
     }
 
-    private fun execute(app: Context, action: String, node: String?, stillCurrent: () -> Boolean = { true }): JSONObject {
+    private fun execute(app: Context, action: String, node: String?, carLife: Boolean = false,
+                        stillCurrent: () -> Boolean = { true }): JSONObject {
         check(stillCurrent()) { "USB connection cancelled" }
 
         if (action == "HOLD" || action == "OFF") {
@@ -63,13 +72,14 @@ object PioneerUsbPermissionProbe {
         check(PioneerUsbPolicy.matchesDevice()) { "Verified Pioneer firmware required" }
         PioneerFirmwareCatalog.requireSupportedFirmware() // Catalog check only; no driver load.
         val usb = app.getSystemService(UsbManager::class.java) ?: error("USB service unavailable")
-        val device = selectDevice(usb.deviceList.values.toList(), node)
+        val device = if (carLife) usb.deviceList.getValue(requireNotNull(node))
+            else selectDevice(usb.deviceList.values.toList(), node)
         val before = usb.hasPermission(device)
         if (action == "GRANT" && before) {
             return save(app, JSONObject().put("action", action).put("permissionBefore", true)
                 .put("permissionAfter", true).put("verdict", "ALREADY_GRANTED_NOT_A_PROOF"))
         }
-        val identity = PioneerUsbPermissionHelper.identity(device)
+        val identity = PioneerUsbPermissionHelper.identity(device, carLife)
         val token = UUID.randomUUID().toString()
         val root = File(app.filesDir, "usb-permission-probe").apply { mkdirs() }
         Os.chmod(root.path, 0x1c0)
@@ -85,7 +95,7 @@ object PioneerUsbPermissionProbe {
             .put("uid", app.applicationInfo.uid).put("apk", app.applicationInfo.sourceDir).put("appPid", Process.myPid()).put("appStart", appStart)
             .put("boot", boot).put("requestedAtMs", SystemClock.elapsedRealtime()).put("deadline", deadline).put("node", device.deviceName)
             .put("deviceId", device.deviceId).put("vid", device.vendorId).put("pid", device.productId)
-            .put("identityHash", identity)
+            .put("identityHash", identity).put("carLife", carLife)
         val report = JSONObject().put("token", token).put("action", action).put("permissionBefore", before)
             .put("appUid", app.applicationInfo.uid).put("identityHash", identity).put("startedAt", System.currentTimeMillis())
         val started = SystemClock.elapsedRealtime()

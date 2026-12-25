@@ -1,0 +1,4 @@
+<resources>
+    <string name="open_carlife">打开 CarLife</string>
+    <string name="carlife_android_usb_hint">通过 USB 连接 Android 手机后会自动启动 CarLife。</string>
+</resources>

@@ -8,8 +8,27 @@ import android.content.pm.PackageManager
 object PioneerUsbLaunchPolicy {
     private const val ALIAS = "com.shilapi.xcertplay.IphoneUsbAttachActivity"
     private const val RECEIVER = "com.shilapi.xcertplay.PioneerUsbAttachReceiver"
+    private const val CARLIFE = "com.shilapi.xcertplay.CarLifeUsbAttachActivity"
+
+    private fun carLifeState(context: Context): Int = context.packageManager
+        .getComponentEnabledSetting(ComponentName(context.packageName, CARLIFE))
+
+    fun carLifeBroadcastMode(context: Context): Boolean = PioneerUsbPolicy.matchesModel() &&
+        enabled(context) && carLifeState(context) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+
+    private fun setCarLifeBroadcastMode(context: Context, active: Boolean) {
+        val desired = if (active) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        runCatching {
+            if (carLifeState(context) != desired) {
+                context.packageManager.setComponentEnabledSetting(ComponentName(context.packageName, CARLIFE),
+                    desired, PackageManager.DONT_KILL_APP)
+            }
+        }.onFailure { PioneerDebugRuntime.log(context, "CarLife USB launch policy: "+it.javaClass.simpleName) }
+    }
 
     fun restoreSystemLaunchIfDisabled(context: Context) {
+        if (!PioneerUsbPolicy.matchesModel() || !CamryAdaptation.enabled()) setCarLifeBroadcastMode(context, false)
         if (CamryAdaptation.enabled()) return
         val manager = context.packageManager
         runCatching {
@@ -21,7 +40,9 @@ object PioneerUsbLaunchPolicy {
     }
 
     @Synchronized fun rootReady(context: Context) {
-        if (!PioneerUsbPolicy.matchesDevice() || enabled(context)) return
+        if (!PioneerUsbPolicy.matchesDevice()) return
+        if (PioneerUsbPolicy.matchesModel()) setCarLifeBroadcastMode(context, true)
+        if (enabled(context)) return
         val manager = context.packageManager
         val receiver = ComponentName(context.packageName, RECEIVER)
         val alias = ComponentName(context.packageName, ALIAS)
@@ -31,6 +52,7 @@ object PioneerUsbLaunchPolicy {
             manager.setComponentEnabledSetting(alias, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
             PioneerDebugRuntime.log(context, "USB_LAUNCH_POLICY root-ready broadcast launch enabled")
         } catch (error: Exception) {
+            setCarLifeBroadcastMode(context, false)
             runCatching { manager.setComponentEnabledSetting(alias, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP) }
             runCatching { manager.setComponentEnabledSetting(receiver, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP) }
             PioneerDebugRuntime.log(context, "USB_LAUNCH_POLICY fallback ${error.javaClass.simpleName}")

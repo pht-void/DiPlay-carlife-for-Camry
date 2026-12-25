@@ -3,6 +3,9 @@ package com.shilapi.xcertplay.pioneer;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbEndpoint;
+import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 import android.os.IBinder;
 import android.os.Looper;
@@ -66,7 +69,7 @@ public final class PioneerUsbPermissionHelper {
             UsbDevice device = current(usb, request);
             Object service = usbService();
             result.put("usbServiceAccessible", true).put("targetUid", app.uid)
-                .put("identityHash", identity(device));
+                .put("identityHash", identity(device, request.optBoolean("carLife")));
             try { result.put("defaultBefore", defaultFor(device)); }
             catch (Exception denied) { result.put("defaultBefore", "UNKNOWN").put("defaultReadError", denied.getClass().getSimpleName()); }
             if (action.equals("INSPECT")) {
@@ -109,6 +112,7 @@ public final class PioneerUsbPermissionHelper {
                 } catch (Exception error) { result.put("voiceAssistantConfigError", error.getClass().getSimpleName()); }
             }
             if (action.equals("GRANT") || action.equals("AUTO_GRANT")) {
+                if (request.optBoolean("carLife")) requireOwnDefault(defaultFor(device), pkg);
                 guard.check(); device = current(usb, request);
                 result.put("mutationAttempted", true);
                 invoke("grantDevicePermission", service, new Class<?>[]{UsbDevice.class, int.class}, device, app.uid);
@@ -213,7 +217,45 @@ public final class PioneerUsbPermissionHelper {
             throw new IOException("UNSUPPORTED_PROBE_ACTION");
     }
     public static String identity(UsbDevice device) throws Exception {
-        if (device.getVendorId() != 0x05ac || !"iPhone".equals(device.getProductName())) throw new IOException("NOT_IPHONE");
+        return identity(device, false);
+    }
+
+    public static boolean hasCarLifeFilter(int vendor, int product) {
+        if (vendor == 0x2717) return product == 0xff40 || product == 0xff48;
+        return vendor == 0x18d1 && (product == 0x4e11 || product == 0x2d00 || product == 0x2d01 ||
+            product == 0x2d04 || product == 0x2d05);
+    }
+
+    public static boolean isCarLifePhone(UsbDevice device) {
+        if (!hasCarLifeFilter(device.getVendorId(), device.getProductId())) return false;
+        boolean accessory = device.getVendorId() == 0x18d1 && device.getProductId() != 0x4e11;
+        boolean matched = false;
+        for (int index = 0; index < device.getInterfaceCount(); index++) {
+            UsbInterface face = device.getInterface(index);
+            int type = face.getInterfaceClass();
+            if (type == UsbConstants.USB_CLASS_HID || type == UsbConstants.USB_CLASS_MASS_STORAGE ||
+                type == UsbConstants.USB_CLASS_HUB || type == UsbConstants.USB_CLASS_PRINTER) return false;
+            boolean adb = type == 255 && face.getInterfaceSubclass() == 66 && face.getInterfaceProtocol() == 1;
+            if (accessory ? type != 255 || adb : type != 6 && !adb && !"MTP".equalsIgnoreCase(face.getName())) continue;
+            boolean input = false;
+            boolean output = false;
+            for (int number = 0; number < face.getEndpointCount(); number++) {
+                UsbEndpoint endpoint = face.getEndpoint(number);
+                if (endpoint.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+                if (endpoint.getDirection() == UsbConstants.USB_DIR_IN) input = true;
+                else output = true;
+            }
+            matched |= input && output;
+        }
+        return matched;
+    }
+
+    static String identity(UsbDevice device, boolean carLife) throws Exception {
+        if (carLife) {
+            if (!isCarLifePhone(device) || device.getProductName() == null) throw new IOException("NOT_CARLIFE_PHONE");
+        } else if (device.getVendorId() != 0x05ac || !"iPhone".equals(device.getProductName())) {
+            throw new IOException("NOT_IPHONE");
+        }
         String serial = device.getSerialNumber();
         if (serial == null || serial.isEmpty() || serial.length() > 128) throw new IOException("STABLE_IDENTITY_UNAVAILABLE");
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -228,10 +270,13 @@ public final class PioneerUsbPermissionHelper {
         return value.toString();
     }
     static UsbDevice current(UsbManager usb, JSONObject request) throws Exception {
+        boolean carLife = request.optBoolean("carLife");
+        if (carLife && (!"AUTO_GRANT".equals(request.optString("action")) || !PioneerUsbPolicy.INSTANCE.matchesModel()))
+            throw new IOException("UNSUPPORTED_CARLIFE_REQUEST");
         UsbDevice current = usb.getDeviceList().get(request.getString("node"));
         if (current == null || current.getDeviceId() != request.getInt("deviceId") ||
             current.getVendorId() != request.getInt("vid") || current.getProductId() != request.getInt("pid") ||
-            !identity(current).equals(request.getString("identityHash"))) throw new IOException("DEVICE_CHANGED_OR_DETACHED");
+            !identity(current, carLife).equals(request.getString("identityHash"))) throw new IOException("DEVICE_CHANGED_OR_DETACHED");
         return current;
     }
     private static Context systemContext() throws Exception {

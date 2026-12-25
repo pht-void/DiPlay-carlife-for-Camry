@@ -421,6 +421,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         com.shilapi.xcertplay.vehicle.runtime.VehicleMediaRuntime.prepareCompanion(this)
         com.shilapi.xcertplay.pioneer.CamryDayNight.start()
         com.shilapi.xcertplay.pioneer.CamryApplicationDefaults.applyOnce(applicationContext)
+        if (savedInstanceState == null && !DiPlayPreferences.autoConnect(this) &&
+            AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.PIONEER_VEHICLE) {
+            PhoneProfiles.refreshPioneer(applicationContext)
+        }
         disclaimerAcknowledged = savedInstanceState?.getBoolean("disclaimer_ack") ?: false
         if (isLauncherIntent(intent) && !disclaimerAcknowledged && !Disclaimer.acceptedForCurrentVersion(this)) {
             page = "disclaimer"
@@ -879,6 +883,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     override fun onResume() {
         super.onResume()
+        phoneHomeActive = true
+        if (wakePending && !initialLaunch) resumePioneerScan()
         if (forwardingToProjection) return
         WheelKeyService.restoreIfNeeded(this)
         applyFullscreenMode()
@@ -910,6 +916,22 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         recordCamryBootDraw()
         if (initialLaunch) {
             initialLaunch = false
+            val usbRoute = if (isDefaultEntry(intent) && page != "disclaimer" &&
+                !CarPlayBackgroundSession.hasProjection() && CarLifeLauncher.isAvailable(this)) {
+                CarLifeUsbRouter.startupRoute(this)
+            } else CarLifeUsbMatcher.Result.IGNORE
+            if (usbRoute == CarLifeUsbMatcher.Result.CARLIFE) return
+            if (usbRoute == CarLifeUsbMatcher.Result.APPLE && DiPlayPreferences.autoConnect(this) && setupError == null) {
+                connect(false, "app_auto")
+                return
+            }
+            if (page == "home" && isDefaultEntry(intent) && DiPlayPreferences.autoConnect(this) &&
+                DiPlayPreferences.autoConnectWireless(this) && CarLifeLauncher.isAvailable(this) &&
+                AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.PIONEER_VEHICLE &&
+                com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported()) {
+                routeWirelessPhone()
+                return
+            }
             startCarHotspotOnLaunch()
             if (setupError == null && !CarPlayBackgroundSession.hasSession() &&
                 DiPlayPreferences.autoConnect(this) && intent.getStringExtra("page") == null && page != "setup") {
@@ -926,6 +948,98 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         FeedbackScheduler.schedule(this)
         refreshFeedbackBadges()
     }
+    private var phoneScan: Thread? = null
+    private var phoneHomeActive = false
+    private var wakePending = false
+    private var listeningForWake = false
+    private val phoneWake = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                wakePending = wakePending || (phoneHomeActive && page == "home")
+                cancelPhoneScan()
+            } else if (phoneHomeActive && wakePending) resumePioneerScan()
+        }
+    }
+
+    private fun resumePioneerScan() {
+        wakePending = false
+        if (page != "home" || !isDefaultEntry(intent) || !DiPlayPreferences.autoConnect(this) ||
+            !DiPlayPreferences.autoConnectWireless(this) || CarPlayBackgroundSession.hasSession() ||
+            CarLifeSession.usbTicket() == null || CarLifeSession.recovering() ||
+            AirPlayPersistence.loadWirelessHotspotMode(this) != WirelessHotspotMode.PIONEER_VEHICLE ||
+            !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported()) return
+        WirelessPhoneRouter.record("wake")
+        routeWirelessPhone()
+    }
+
+    private fun routeWirelessPhone() {
+        if (phoneScan != null || CarPlayBackgroundSession.hasSession() || CarLifeLauncher.busy()) return
+        val pioneer = com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesModel()
+        if (pioneer && !listeningForWake) {
+            registerReceiver(phoneWake, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+            })
+            listeningForWake = true
+        }
+        val ticket = CarLifeSession.usbTicket()
+        val app = applicationContext
+        val selected = DiPlayPreferences.phoneAddress(app)
+        val scan = Thread({
+            val worker = Thread.currentThread()
+            WirelessPhoneRouter.record("waiting for OEM Bluetooth")
+            val phones = try {
+                WirelessPhoneRouter.connected(app)
+            } catch (error: Exception) {
+                handler.post {
+                    if (phoneScan === worker) {
+                        phoneScan = null
+                        WirelessPhoneRouter.record("OEM query failed: " + error.javaClass.simpleName)
+                    }
+                }
+                return@Thread
+            }
+            val route = WirelessPhoneRouter.choose(phones, selected)
+            val hotspot = pioneer && route == WirelessPhoneRouter.Route.CARLIFE &&
+                !WirelessPhoneRouter.directAvailable(app, phones.single())
+            handler.post {
+                if (phoneScan !== worker) return@post
+                phoneScan = null
+                if (isFinishing || isDestroyed || page != "home" || !phoneHomeActive ||
+                    !DiPlayPreferences.autoConnectWireless(this) || !DiPlayPreferences.autoConnect(this) ||
+                    CarPlayBackgroundSession.hasSession() || DiPlayPreferences.phoneAddress(app) != selected ||
+                    CarLifeLauncher.busy()) return@post
+                when (CarLifeUsbRouter.startupRoute(this)) {
+                    CarLifeUsbMatcher.Result.APPLE -> {
+                        if (setupError == null) connect(false, "app_auto")
+                        return@post
+                    }
+                    CarLifeUsbMatcher.Result.CARLIFE -> return@post
+                    else -> Unit
+                }
+                WirelessPhoneRouter.record("connected=${phones.size} route=$route hotspot=$hotspot")
+                if (route == WirelessPhoneRouter.Route.CARLIFE) {
+                    if (ticket == null || ticket != CarLifeSession.usbTicket()) return@post
+                    startupHotspotCancelled = true
+                    CarLifeLauncher.open(this, direct = !hotspot, hotspot = hotspot)
+                } else if (route == WirelessPhoneRouter.Route.CARPLAY) {
+                    if (setupError != null) return@post
+                    if (selected == null && phones.size == 1) {
+                        DiPlayPreferences.savePhone(this, phones.single().address, phones.single().name)
+                    }
+                    startCarHotspotOnLaunch()
+                    connect(true, "app_auto")
+                }
+            }
+        }, "wireless-phone-route")
+        phoneScan = scan
+        scan.start()
+    }
+
+    private fun cancelPhoneScan() {
+        phoneScan?.interrupt()
+        phoneScan = null
+    }
+
     private fun recordCamryBootDraw() {
         val gate = intent.getLongExtra(BootReceiver.GATE_OPENED_AT, -1)
         if (gate < 0) return
@@ -949,6 +1063,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     override fun onPause() {
+        if (listeningForWake && page == "home" && !getSystemService(android.os.PowerManager::class.java)!!.isInteractive) {
+            wakePending = true
+        }
+        phoneHomeActive = false
+        cancelPhoneScan()
         appearanceUpdatesResumed = false
         appearanceObserverRemoval?.invoke()
         appearanceObserverRemoval = null
@@ -960,6 +1079,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     override fun onDestroy() {
+        if (listeningForWake) unregisterReceiver(phoneWake)
         settingsSearchPopup?.dismiss()
         appearanceObserverRemoval?.invoke()
         appearanceObserverRemoval = null
@@ -1395,6 +1515,15 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         right.addView(homeButton(getString(R.string.connect_with_usb), false) { connect(false) }, matchButton(height = if (compact) 54 else 68))
         if (!compact) right.addView(label(getString(R.string.plug_your_iphone_into_a_usb_data_port_allow_carplay_when_y), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
         else right.addView(space(16))
+        if (CarLifeLauncher.isAvailable(this)) {
+            right.addView(homeButton(getString(R.string.open_carlife), false) {
+                cancelPhoneScan()
+                startupHotspotCancelled = true
+                CarLifeLauncher.open(this)
+            }, matchButton(height = if (compact) 54 else 68))
+            if (!compact) right.addView(label(getString(R.string.carlife_android_usb_hint), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
+            else right.addView(space(12))
+        }
         right.addView(homeButton(getString(R.string.settings), false) { page = "settings"; render() }, matchButton(height = if (compact) 54 else 68))
         if (!compact) right.addView(label(getString(R.string.make_diplay_feel_right_for_your_car), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(24)) })
         else right.addView(space(12))
@@ -6432,6 +6561,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun connect(wireless: Boolean, analyticsSource: String = "manual") {
+        cancelPhoneScan()
+        if (analyticsSource != "manual" && CarLifeLauncher.busy()) return
         startupHotspotCancelled = true
         if (wireless && pendingCarHotspotSetup) { toast(getString(R.string.save_your_hotspot_details_in_connection_setup_first)); page = "connection"; render(); return }
         if (setupError != null) { toast(setupError!!); return }
@@ -6455,7 +6586,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
-        val open = {
+        val open = launchCarPlay@{
+            if (!CarLifeLauncher.switchToCarPlay()) return@launchCarPlay
             AirPlayPersistence.saveWirelessEnabled(this, wireless)
             com.shilapi.xcertplay.analytics.ConnectionAnalytics.accept(applicationContext, wireless, analyticsSource)
             openProjection()
@@ -6520,7 +6652,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     private fun choosePioneerPhone() {
         Thread({
-            val result=runCatching { com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.phones() }
+            val result = runCatching { PhoneProfiles.pioneerPhones(applicationContext) }
             runOnUiThread {
                 if(isFinishing || isDestroyed)return@runOnUiThread
                 val phones=result.getOrNull().orEmpty()
@@ -6723,6 +6855,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         appendLine("Saved resolution preference (may differ from active session): ${AirPlayPersistence.loadDisplayScalePercent(appContext)}%")
         appendLine("Session: ${if (CarPlayBackgroundSession.active) "active" else if (CarPlayBackgroundSession.hasSession()) "connecting" else "stopped"}")
         appendLine(PhoneWakeDiagnostics.report(appContext))
+        appendLine("Pioneer wireless: " + WirelessPhoneRouter.diagnostic)
         appendLine("Head-unit board: ${Build.BOARD}; hardware: ${Build.HARDWARE}; build: ${Build.DISPLAY}")
         appendLine()
         appendLine(BluetoothDiagnosticSnapshot.report(appContext))

@@ -13,10 +13,7 @@ import android.util.Log
 /** Optional DiLink wake-up path for the iPhone the user selected in connection setup. */
 class PhoneBluetoothReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED ||
-            !DiPlayPreferences.connectOnPhoneBluetooth(context) ||
-            CarPlayBackgroundSession.hasProjection()) return
-        val selected = DiPlayPreferences.phoneAddress(context) ?: return
+        if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED && intent.action != BluetoothDevice.ACTION_UUID) return
         if (Build.VERSION.SDK_INT >= 31 &&
             context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
         val device = if (Build.VERSION.SDK_INT >= 33) {
@@ -26,6 +23,27 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
             intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
         } ?: return
         val address = runCatching { device.address }.getOrNull() ?: return
+        val hint = runCatching {
+            if (device.bondState == BluetoothDevice.BOND_BONDED) {
+                PhoneProfiles.observe(context, address, device.name, device.uuids?.any {
+                    it.toString() == "00000000-deca-fade-deca-deafdecacafe"
+                } == true)
+            } else PhoneProfiles.Hint.UNKNOWN
+        }.getOrDefault(PhoneProfiles.Hint.UNKNOWN)
+        if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED ||
+            !DiPlayPreferences.connectOnPhoneBluetooth(context) || CarPlayBackgroundSession.hasProjection() ||
+            CarLifeLauncher.busy()) return
+        if (hint == PhoneProfiles.Hint.ANDROID_NAME && DiPlayPreferences.autoConnect(context) &&
+            DiPlayPreferences.autoConnectWireless(context) && CarLifeLauncher.isAvailable(context) &&
+            Disclaimer.acceptedForCurrentVersion(context) &&
+            !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() &&
+            runCatching { device.bluetoothClass?.majorDeviceClass == android.bluetooth.BluetoothClass.Device.Major.PHONE }.getOrDefault(false)) {
+            if (CarLifeUsbRouter.startupRoute(context) == CarLifeUsbMatcher.Result.IGNORE) {
+                CarLifeLauncher.open(context, direct = true)
+            }
+            return
+        }
+        val selected = DiPlayPreferences.phoneAddress(context) ?: return
         if (!address.equals(selected, ignoreCase = true)) return
 
         // The car can send several ACL events during one wake-up. Commit before launching so

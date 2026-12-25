@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.DiPlay.CarLife" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowActionBar">false</item>
+    </style>
+    <style name="Theme.DiPlay.CarLife.Settings" parent="Theme.MaterialComponents.DayNight.DarkActionBar" />
+</resources>

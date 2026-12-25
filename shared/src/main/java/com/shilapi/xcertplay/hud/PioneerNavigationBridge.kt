@@ -18,6 +18,9 @@ import com.shilapi.xcertplay.hud.PioneerGuidanceUpdates.Guidance
 /** All navigation writes are serialized on this output's bounded worker. */
 internal object PioneerNavigationBridge {
     private val route = BydHudRouteState()
+    @Volatile private var carLifeActive = false
+    private var carLifeTurn: BydAppleManeuver? = null
+    private var carLifeIndex = 0
     private val worker = NavigationOutputWorker("diplay-pioneer-navigation", ::clear)
     @Volatile private var applicable = false
     private var initialized = false
@@ -125,9 +128,11 @@ internal object PioneerNavigationBridge {
         }
     }
 
-    fun start(context: Context) {
+    @Synchronized fun start(context: Context, carLife: Boolean = false) {
         onAppOpened(context)
         if (!applicable) return
+        if (carLifeActive != carLife) worker.clear("source_change")
+        carLifeActive = carLife
         worker.start {
             mapOwnership?.beginSession()
             initialized = true
@@ -137,8 +142,8 @@ internal object PioneerNavigationBridge {
         }
     }
 
-    fun onFrame(frame: Iap2Frame) {
-        if (!applicable) return
+    @Synchronized fun onFrame(frame: Iap2Frame) {
+        if (!applicable || carLifeActive) return
         when (frame.messageId) {
             BydHudRouteState.ROUTE_GUIDANCE_UPDATE -> routeFrames.incrementAndGet()
             BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE -> maneuverFrames.incrementAndGet()
@@ -181,7 +186,35 @@ internal object PioneerNavigationBridge {
         }
     }
 
-    fun end() { if (applicable) worker.clear() }
+    @Synchronized fun onCarLife(turn: BydAppleManeuver?) {
+        if (!applicable || !carLifeActive) return
+        val receivedNs = System.nanoTime()
+        receivedAtMs.set(System.currentTimeMillis())
+        worker.submit {
+            parsedFrames++
+            lastMessageId = 65584
+            parsedReceivedNs = receivedNs
+            parsedAtMs = System.currentTimeMillis()
+            inputQueueDelayMs = (System.nanoTime() - receivedNs) / 1_000_000L
+            val previous = carLifeTurn
+            if (turn != null && (previous == null || turn.type != previous.type || turn.road != previous.road ||
+                    turn.distanceMeters > previous.distanceMeters + 100)) carLifeIndex++
+            carLifeTurn = turn
+            if (turn != null && configured.enabled) {
+                policy.sample(CamryHudPolicy.Input(carLifeIndex, turn.type, turn.road, turn.distanceMeters),
+                    configured, receivedNs)
+            }
+            if (!outputQueued) outputQueued = worker.maintenance {
+                outputQueued = false
+                refresh()
+                publish()
+            }
+        }
+    }
+
+    @Synchronized fun end(carLife: Boolean = false) {
+        if (applicable && carLifeActive == carLife) worker.clear()
+    }
 
     private fun payloadHex(payload: ByteArray): String = buildString(minOf(payload.size, 8192) * 2) {
         val digits = "0123456789abcdef"
@@ -205,10 +238,10 @@ internal object PioneerNavigationBridge {
             return
         }
         val inputFresh = worker.status().first && System.nanoTime() - parsedReceivedNs in 0..10_000_000_000L
-        val apple = route.currentApple().takeIf { inputFresh }
+        val apple = (if (carLifeActive) carLifeTurn else route.currentApple()).takeIf { inputFresh }
         val next = apple?.let {
             direction(it.type, it.drivingSide)?.let { icon ->
-                val index = route.currentManeuverIndex() ?: -1
+                val index = if (carLifeActive) carLifeIndex else route.currentManeuverIndex() ?: -1
                 val distance = it.distanceMeters.coerceIn(0, 1_000_000)
                 val now = System.nanoTime()
                 val approach = policy.evaluate(CamryHudPolicy.Input(index, it.type, it.road, distance), configured, now)
@@ -226,6 +259,7 @@ internal object PioneerNavigationBridge {
         reason = when {
             apple != null && !supported -> "unsupported_maneuver"
             supported && next == null -> "waiting_for_approach"
+            carLifeActive -> if (apple != null) "carlife_guidance" else "carlife_inactive"
             else -> route.diagnosticReason()
         }
         // A previous failed clear must finish before a new route can acquire the output.
@@ -293,6 +327,9 @@ internal object PioneerNavigationBridge {
     private fun clear() {
         outputQueued = false
         route.clear()
+        carLifeTurn = null
+        carLifeIndex = 0
+        lastType = null
         policy.reset()
         candidateAvailable = false
         updates.reset()
@@ -439,7 +476,8 @@ internal object PioneerNavigationBridge {
             .put("meterRefreshRequests", meterRefreshRequests.get()).put("meterRefreshSends", meterRefreshSends)
             .put("meterRefreshPending", meterRefreshPending.get())
             .put("guideMode", displayed?.guideMode ?: "INVALID").put("distancePolicy", policy.activeConfig.strategy.name)
-            .put("maneuverIndex", route.currentManeuverIndex() ?: JSONObject.NULL)
+            .put("source", if (carLifeActive) "carlife" else "carplay")
+            .put("maneuverIndex", if (carLifeActive) carLifeIndex else route.currentManeuverIndex() ?: JSONObject.NULL)
             .put("presentationPhase", if (policy.showing) "APPROACH" else "NORMAL")
             .put("presentationReason", policy.reason)
             .put("approachMaxMeters", policy.thresholdMeters)

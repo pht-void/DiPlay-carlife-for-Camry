@@ -18,6 +18,7 @@ require(requestedUpdateChannel == null || requestedUpdateChannel in setOf("stabl
 }
 fun updateChannelFor(buildType: String): String =
     requestedUpdateChannel ?: if (buildType == "debug") "beta" else "stable"
+val carLifeRuntime = providers.gradleProperty("diplayCarLifeRuntime").orNull?.let(::file)
 
 // Beta artifacts carry it in the version name itself; an official release stays unsuffixed.
 fun versionSuffixFor(buildType: String): String? =
@@ -42,6 +43,7 @@ android {
         targetSdk = 37
         versionCode = 6006
         versionName = "DiPlay凯美瑞A导航适配版_0.6.6"
+        manifestPlaceholders["carlifeComponentsEnabled"] = (carLifeRuntime != null).toString()
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 

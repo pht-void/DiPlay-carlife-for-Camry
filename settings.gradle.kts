@@ -25,6 +25,7 @@ dependencyResolutionManagement {
 rootProject.name = "xcertplay"
 include(":common")
 include(":mobile")
+include(":boot-helper")
 include(":installer")
 project(":installer").projectDir = file("installer/android")
 include(":installer-shared")
