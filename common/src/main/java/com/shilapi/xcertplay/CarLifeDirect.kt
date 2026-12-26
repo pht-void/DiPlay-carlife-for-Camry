@@ -122,7 +122,7 @@ internal object CarLifeDirect {
 
         override fun run() {
             if (!active()) return
-            main.postDelayed(this, 2500)
+            main.postDelayed(this, if (elapsed < 5_000) 500L else 2_500L)
             runCatching {
                 manager.requestConnectionInfo(channel) { info ->
                     if (!active()) return@requestConnectionInfo
@@ -147,7 +147,7 @@ internal object CarLifeDirect {
             Log.i(TAG, "peers=" + peers.size + " states=" + peers.map { it.status } +
                 " known=" + (known != null) + " match=" + (peer != null))
             if (invited || peers.any { it.status == WifiP2pDevice.INVITED || it.status == WifiP2pDevice.CONNECTED }) return
-            if (elapsed >= 22_500 && peer?.status == WifiP2pDevice.AVAILABLE &&
+            if (elapsed >= 1_500 && peer?.status == WifiP2pDevice.AVAILABLE &&
                 remote.bondState == BluetoothDevice.BOND_BONDED && validAddress(peer.deviceAddress)) {
                 invited = true
                 val config = WifiP2pConfig().apply {
@@ -155,7 +155,7 @@ internal object CarLifeDirect {
                     groupOwnerIntent = 14
                 }
                 manager.connect(channel, config, listener("Invite"))
-            } else if (elapsed >= 15_000 && peer == null && !refreshed) {
+            } else if (elapsed >= CarLifeStartup.refreshDelay(known != null) && peer == null && !refreshed) {
                 refreshed = true
                 manager.discoverPeers(channel, listener("Refresh"))
             }
@@ -163,7 +163,12 @@ internal object CarLifeDirect {
 
         private fun listener(operation: String) = object : WifiP2pManager.ActionListener {
             override fun onSuccess() { Log.i(TAG, "$operation accepted") }
-            override fun onFailure(reason: Int) { Log.w(TAG, "$operation failed code=$reason") }
+            override fun onFailure(reason: Int) {
+                if (operation == "Invite" && elapsed < 22_500) {
+                    main.postDelayed({ if (active()) invited = false }, 22_500 - elapsed)
+                }
+                Log.w(TAG, "$operation failed code=$reason")
+            }
         }
     }
 }

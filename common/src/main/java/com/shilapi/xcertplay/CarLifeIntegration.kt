@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.lang.ref.WeakReference
 
 /** Builds one normal Application while initializing CarLife only when its runtime is packaged. */
 class CamryApplication : Application() {
@@ -87,8 +88,13 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         app.registerActivityLifecycleCallbacks(this)
     }
 
-    fun showProjection() {
-        if (foreground || launching || CarPlayBackgroundSession.hasProjection()) return
+    private var resumedActivity: WeakReference<Activity>? = null
+
+    fun projectionFocused() = resumedActivity?.get()?.hasWindowFocus() == true
+
+    fun showProjection(checkFocus: Boolean = false) {
+        val visible = if (checkFocus) projectionFocused() else foreground
+        if (visible || launching || CarPlayBackgroundSession.hasProjection()) return
         runCatching {
             app.startActivity(Intent().setClassName(app.packageName, ACTIVITY_CLASS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
@@ -123,6 +129,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     override fun onActivityResumed(activity: Activity) {
         if (activity.javaClass.name != ACTIVITY_CLASS) return
         foreground = true
+        resumedActivity = WeakReference(activity)
         Log.i("CarLifeRuntime", "Projection activity resumed")
         launching = false
         initialized = true
@@ -164,7 +171,10 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityPaused(activity: Activity) {
-        if (activity.javaClass.name == ACTIVITY_CLASS) foreground = false
+        if (resumedActivity?.get() === activity) {
+            resumedActivity = null
+            foreground = false
+        }
     }
 
     override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit

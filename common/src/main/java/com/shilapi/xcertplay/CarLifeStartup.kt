@@ -1,6 +1,11 @@
 package com.shilapi.xcertplay
 
 internal object CarLifeStartup {
+    fun refreshDelay(known: Boolean) = if (known) 1_000L else 15_000L
+
+    fun needsForeground(transport: CarLifeTransport?, focused: Boolean, connected: Boolean) =
+        transport == CarLifeTransport.WIFI_HOTSPOT && !focused && connected
+
     enum class TransportAction { NONE, USB, RESUME }
 
     fun transportAction(

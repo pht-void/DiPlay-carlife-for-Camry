@@ -20,9 +20,8 @@ fun updateChannelFor(buildType: String): String =
     requestedUpdateChannel ?: if (buildType == "debug") "beta" else "stable"
 val carLifeRuntime = providers.gradleProperty("diplayCarLifeRuntime").orNull?.let(::file)
 
-// Beta artifacts carry it in the version name itself; an official release stays unsuffixed.
-fun versionSuffixFor(buildType: String): String? =
-    if (updateChannelFor(buildType) == "beta") "-beta" else null
+val camryVersion = providers.gradleProperty("camryVersion").getOrElse("11.3")
+require(camryVersion.matches(Regex("[0-9]+([.][0-9]+)+")))
 
 // Local builds bundle the project-local identity by default. Keep it outside Git.
 // DIPLAY_AUTH_ASSETS_DIR can explicitly select a different runtime identity directory.
@@ -42,7 +41,7 @@ android {
         minSdk = 23
         targetSdk = 37
         versionCode = 6006
-        versionName = "DiPlay凯美瑞A导航适配版_0.6.6"
+        versionName = "Carplay&Carlife凯美瑞A导航_R$camryVersion"
         manifestPlaceholders["carlifeComponentsEnabled"] = (carLifeRuntime != null).toString()
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -65,11 +64,9 @@ android {
     buildTypes {
         debug {
             manifestPlaceholders["updateChannel"] = updateChannelFor("debug")
-            versionNameSuffix = versionSuffixFor("debug")
         }
         release {
             manifestPlaceholders["updateChannel"] = updateChannelFor("release")
-            versionNameSuffix = versionSuffixFor("release")
             optimization {
                 enable = false
             }

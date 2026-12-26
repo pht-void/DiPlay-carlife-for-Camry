@@ -136,6 +136,20 @@ internal object CarLifeSession {
         observed = sdk
     }
 
+    private fun verifyHotspotForeground(sdk: Any) {
+        val ticket = usbTicket() ?: return
+        main.postDelayed({
+            if (ticket != usbTicket() || sdk !== observed || CarPlayBackgroundSession.hasSession()) return@postDelayed
+            val connected = runCatching {
+                sdk.javaClass.getMethod("isConnected").invoke(sdk) == true &&
+                    sdk.javaClass.getMethod("getConnectionType").invoke(sdk) == 5
+            }.getOrDefault(false)
+            if (CarLifeStartup.needsForeground(established, CarLifeLauncher.projectionFocused(), connected)) {
+                CarLifeLauncher.showProjection(checkFocus = true)
+            }
+        }, 700L)
+    }
+
     private fun changed(sdk: Any, event: String) {
         when (event) {
             "onConnectionDetached" -> {
@@ -161,6 +175,7 @@ internal object CarLifeSession {
                 if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established()
                 activate()
                 PioneerCarLife.connected(transport)
+                if (transport == CarLifeTransport.WIFI_HOTSPOT) verifyHotspotForeground(sdk)
                 if (transport == established) return
                 established = transport
                 if (transport == CarLifeTransport.WIFI_DIRECT || transport == CarLifeTransport.WIFI_HOTSPOT) {
