@@ -28,6 +28,7 @@ class CarLifeUsbAttachActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
+            if (ProjectionMode.read(this) != ProjectionMode.CARLIFE) return
             if (intent.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
             val attached = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
             val manager = getSystemService(UsbManager::class.java) ?: return
@@ -133,6 +134,24 @@ class CarLifeUsbAttachActivity : Activity() {
 /** Selects CarLife only for a data-capable Android phone; Apple and non-phone USB devices stay with DiPlay. */
 class CarLifeUsbRouter : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+            val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
+            val app = context.applicationContext
+            val mode = ProjectionMode.read(app)
+            val ticket = CarLifeSession.usbTicket()
+            val detached = CarLifeUsbMatcher.classify(device)
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (mode != ProjectionMode.read(app)) return@postDelayed
+                if (mode == ProjectionMode.CARLIFE && detached == CarLifeUsbMatcher.Result.CARLIFE &&
+                    ticket != null && ticket == CarLifeSession.usbTicket() && carLifeUsbAttached(app) == false) {
+                    lastNode = null
+                    CarLifeLauncher.recoverRemovedUsb()
+                } else if (mode == ProjectionMode.CARPLAY && detached == CarLifeUsbMatcher.Result.APPLE &&
+                    !appleAttached(app)) CarPlayBackgroundSession.usbRemoved()
+            }, 1800L)
+            return
+        }
+        if (ProjectionMode.read(context) != ProjectionMode.CARLIFE) return
         if (intent.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
         val attached = IntentCompat.getParcelableExtra(
             intent,
@@ -187,41 +206,41 @@ class CarLifeUsbRouter : BroadcastReceiver() {
         private var lastLaunch = -5000L
         private var lastNode: String? = null
 
-        fun carLifeUsbAttached(context: Context): Boolean? {
-            val manager = context.getSystemService(UsbManager::class.java) ?: return null
-            return manager.deviceList.values.any {
-                CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.CARLIFE
-            }
+        private fun phones(context: Context) = runCatching {
+            context.getSystemService(UsbManager::class.java)?.deviceList?.values?.toList()
+        }.getOrNull()
+
+        fun appleAttached(context: Context) = phones(context)?.any {
+            CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.APPLE
+        } == true
+
+        fun carLifeUsbAttached(context: Context) = phones(context)?.any {
+            CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.CARLIFE
         }
 
         fun startupRoute(context: Context): CarLifeUsbMatcher.Result {
+            val mode = ProjectionMode.read(context)
             val devices = runCatching { context.getSystemService(UsbManager::class.java)?.deviceList }
                 .getOrNull().orEmpty().values.sortedBy { it.deviceName }
             for (device in devices) {
-                when (CarLifeUsbMatcher.classify(device)) {
-                    CarLifeUsbMatcher.Result.APPLE -> return CarLifeUsbMatcher.Result.APPLE
-                    CarLifeUsbMatcher.Result.CARLIFE -> if (CarLifeLauncher.isAvailable(context)) {
-                        openAndroid(context, device)
-                        return CarLifeUsbMatcher.Result.CARLIFE
-                    }
-                    else -> continue
-                }
+                val deviceType = CarLifeUsbMatcher.classify(device)
+                if (!mode.accepts(deviceType)) continue
+                if (mode == ProjectionMode.CARLIFE) openAndroid(context, device)
+                return deviceType
             }
             return CarLifeUsbMatcher.Result.IGNORE
         }
 
         fun openAndroid(context: Context, device: UsbDevice) {
+            if (ProjectionMode.read(context) != ProjectionMode.CARLIFE) return
             if (CarLifeUsbAttachActivity.scannerOwns(device)) {
                 Log.i(TAG, "Scanner owns accessory, skipping duplicate launch "+device.deviceName)
                 return
             }
-            if (!CarLifeSession.canClaim(CarLifeTransport.USB)) {
-                Log.i(TAG, "USB CarLife ignored while " + CarLifeSession.currentTransport() + " is active")
-                return
-            }
             if (CarPlayBackgroundSession.hasProjection() || !Disclaimer.acceptedForCurrentVersion(context)) return
             val now = SystemClock.elapsedRealtime()
-            if (lastNode == device.deviceName && now - lastLaunch < 5000) return
+            if (lastNode == device.deviceName && now - lastLaunch < 5000 &&
+                CarLifeSession.currentTransport() == CarLifeTransport.USB) return
             lastNode = device.deviceName
             lastLaunch = now
             val identity = "${device.vendorId.toString(16)}:${device.productId.toString(16)}"

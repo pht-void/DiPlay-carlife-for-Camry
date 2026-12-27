@@ -28,6 +28,10 @@ internal object PioneerCarLife {
         attempt.arm(if (direct) 45_000L else 0L, direct)
     }
 
+    fun afterRelease(complete: () -> Unit) {
+        worker.execute { main.post { complete() } }
+    }
+
     fun stop() {
         val attempt = current ?: return
         current = null
@@ -100,7 +104,7 @@ internal object PioneerCarLife {
 
         private fun idle(): Boolean = !CarPlayBackgroundSession.hasSession() && runCatching {
             automaticRouteEnabled(automatic, DiPlayPreferences.autoConnect(app),
-                DiPlayPreferences.autoConnectWireless(app)) &&
+                ProjectionMode.read(app) == ProjectionMode.CARLIFE) &&
                 canSwitch(initialMode, mode(), allowDirect, ticket, CarLifeSession.usbTicket()) &&
                 AirPlayPersistence.loadWirelessHotspotMode(app) == WirelessHotspotMode.PIONEER_VEHICLE &&
                 PioneerVehicleWireless.supported() &&
@@ -189,6 +193,8 @@ internal object PioneerCarLife {
                     if (cancelled(expected)) return@post
                     if (!idle()) return@post stop()
                     arm(90_000L)
+                    CarLifeSession.releaseClaim(CarLifeTransport.WIFI_DIRECT)
+                    if (!CarLifeSession.claim(CarLifeTransport.WIFI_HOTSPOT)) return@post stop()
                     ownedHotspot = true
                     runCatching {
                         sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 5)

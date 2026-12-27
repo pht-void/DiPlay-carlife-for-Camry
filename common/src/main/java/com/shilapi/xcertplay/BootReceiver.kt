@@ -24,6 +24,7 @@ import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFreq
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            if (ProjectionMode.read(context) != ProjectionMode.CARPLAY) return
             val device = IntentCompat.getParcelableExtra(
                 intent,
                 UsbManager.EXTRA_DEVICE,
@@ -159,6 +160,7 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         private fun prepareBootAp(context: Context, source: String) {
+            if (ProjectionMode.read(context) != ProjectionMode.CARPLAY) return
             if (gateApplies(context) && AirPlayPersistence.loadAutoStartOnBoot(context) &&
                 Disclaimer.acceptedForCurrentVersion(context) && !CarPlayBackgroundSession.hasSession()) {
                 PioneerBootApFrequency.prepare(context, source)

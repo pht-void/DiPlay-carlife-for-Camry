@@ -923,6 +923,12 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val mode = ProjectionMode.read(this)
+        if (mode != ProjectionMode.CARPLAY) {
+            if (mode == ProjectionMode.CHOOSE) startActivity(Intent(this, DiPlayActivity::class.java))
+            finish()
+            return
+        }
         if (isIphoneUsbAttachment(intent) && CarLifeLauncher.busy()) {
             finish()
             return
@@ -950,7 +956,7 @@ class CarPlayHostActivity : ComponentActivity() {
         MapMirrors.sink = mirrorSink
         MapMirrors.onChanged = mirrorsChanged
         languagePreferenceAtCreate = AppLocale.preference(this)
-        if (isIphoneUsbAttachment(intent)) {
+        if (isIphoneUsbAttachment(intent) || CarLifeUsbRouter.appleAttached(this)) {
             AirPlayPersistence.saveWirelessEnabled(this, false)
         }
         if (runCatching { DiPlayBootstrap.ensure(this, AirPlayPersistence.loadMfiTarget(this)) }.isFailure) {
@@ -1330,6 +1336,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (ProjectionMode.read(this) != ProjectionMode.CARPLAY) return
         setIntent(intent)
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this, "UI_ROUTE host new-intent action=${intent.action} controller=${controller != null}")
         if (isIphoneUsbAttachment(intent)) {
@@ -1350,6 +1357,17 @@ class CarPlayHostActivity : ComponentActivity() {
                 requestStartupPrerequisites()
             }
         }
+    }
+
+    internal fun resumeWirelessAfterUsb() {
+        if (wirelessEnabled || isFinishing || isDestroyed || shuttingDown.get() ||
+            !DiPlayPreferences.autoConnect(this) || DiPlayPreferences.phoneAddress(this) == null ||
+            ProjectionMode.read(this) != ProjectionMode.CARPLAY) return
+        AirPlayPersistence.saveWirelessEnabled(this, true)
+        wirelessEnabled = true
+        wirelessPermissionsReady = false
+        if (controller != null) restartCarPlay("USB detached")
+        requestStartupPrerequisites()
     }
 
     private fun isIphoneUsbAttachment(intent: Intent): Boolean {
@@ -7640,6 +7658,7 @@ internal fun statusBarHiddenByAnotherWindow(display: CarPlaySessionDisplay, widt
 internal object CarPlayBackgroundSession {
     @Volatile private var hostActivity: java.lang.ref.WeakReference<CarPlayHostActivity>? = null
     fun markHost(activity: CarPlayHostActivity) { hostActivity = java.lang.ref.WeakReference(activity) }
+    fun usbRemoved() { hostActivity?.get()?.resumeWirelessAfterUsb() }
     fun clearHost(activity: CarPlayHostActivity) { if (hostActivity?.get() === activity) hostActivity = null }
     fun hasHost(): Boolean = hostActivity?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
     fun hasProjection(): Boolean = hasHost() || hasSession()

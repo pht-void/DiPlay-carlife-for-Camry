@@ -1,0 +1,39 @@
+package com.shilapi.xcertplay
+
+import android.content.Context
+
+internal enum class ProjectionMode {
+    CHOOSE, CARPLAY, CARLIFE;
+
+    fun accepts(device: CarLifeUsbMatcher.Result): Boolean = when (this) {
+        CHOOSE -> false
+        CARPLAY -> device == CarLifeUsbMatcher.Result.APPLE
+        CARLIFE -> device == CarLifeUsbMatcher.Result.CARLIFE
+    }
+
+    companion object {
+        private fun prefs(context: Context) = context.getSharedPreferences("projection_mode", Context.MODE_PRIVATE)
+
+        fun read(context: Context): ProjectionMode {
+            if (!CarLifeLauncher.isAvailable(context)) return CARPLAY
+            return restore(prefs(context).getString("protocol", null))
+        }
+
+        fun restore(saved: String?) = entries.firstOrNull { it.name == saved } ?: CHOOSE
+
+        fun save(context: Context, mode: ProjectionMode) {
+            prefs(context).edit().putString("protocol", mode.name).apply()
+        }
+
+        fun wireless(context: Context): LifeWireless {
+            val saved = prefs(context).getString("wireless", null)
+            return LifeWireless.entries.firstOrNull { it.name == saved } ?: LifeWireless.DIRECT
+        }
+
+        fun saveWireless(context: Context, mode: LifeWireless) {
+            prefs(context).edit().putString("wireless", mode.name).apply()
+        }
+    }
+}
+
+internal enum class LifeWireless { DIRECT, HOTSPOT, SMART }

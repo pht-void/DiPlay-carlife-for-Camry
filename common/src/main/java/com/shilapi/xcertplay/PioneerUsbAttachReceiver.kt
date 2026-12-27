@@ -12,6 +12,7 @@ import com.shilapi.xcertplay.pioneer.PioneerUsbLaunchPolicy
 /** Android 7 verified Pioneer only. The regular connection flow still owns authorization. */
 class PioneerUsbAttachReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (ProjectionMode.read(context) != ProjectionMode.CARPLAY) return
         if (intent.action != UsbManager.ACTION_USB_DEVICE_ATTACHED || !PioneerUsbLaunchPolicy.enabled(context)) return
         if (!DiPlayPreferences.autoConnect(context)) {
             PioneerDebugRuntime.log(context, "USB_LAUNCH_POLICY skipped while auto-connect is disabled")

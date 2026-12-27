@@ -478,7 +478,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         // restoring the disclaimer page saved just before the user pressed Agree.
         val requestedPage = savedInstanceState?.getString("page")?.takeUnless { it == "disclaimer" }
             ?: intent.getStringExtra("page")
-        page = requestedPage
+        page = if (requestedPage == null && ProjectionMode.read(this) != ProjectionMode.CARPLAY) "home" else requestedPage
             ?: if (setupError == null && SetupGuide.shouldOpenOnLaunch(SetupGuide.seen(this),
                     DiPlayPreferences.phoneAddress(this) != null,
                     com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(this))) "setup" else "home"
@@ -557,6 +557,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
     }
     private fun consumeBluetoothAutoConnectIntent(intent: Intent): Boolean {
+        if (ProjectionMode.read(this) != ProjectionMode.CARPLAY) return false
         val requested = intent.getBooleanExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, false)
         intent.removeExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT)
         return requested && DiPlayPreferences.connectOnPhoneBluetooth(this) &&
@@ -916,6 +917,14 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         recordCamryBootDraw()
         if (initialLaunch) {
             initialLaunch = false
+            when (ProjectionMode.read(this)) {
+                ProjectionMode.CHOOSE -> return
+                ProjectionMode.CARLIFE -> {
+                    if (page == "home" && isDefaultEntry(intent)) CarLifeLauncher.startSelected(this)
+                    return
+                }
+                ProjectionMode.CARPLAY -> Unit
+            }
             val usbRoute = if (isDefaultEntry(intent) && page != "disclaimer" &&
                 !CarPlayBackgroundSession.hasProjection() && CarLifeLauncher.isAvailable(this)) {
                 CarLifeUsbRouter.startupRoute(this)
@@ -949,7 +958,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         refreshFeedbackBadges()
     }
     private var phoneScan: Thread? = null
-    private var manualCarLifeScan: Thread? = null
     private var phoneHomeActive = false
     private var wakePending = false
     private var listeningForWake = false
@@ -966,7 +974,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         wakePending = false
         if (page != "home" || !isDefaultEntry(intent) || !DiPlayPreferences.autoConnect(this) ||
             !DiPlayPreferences.autoConnectWireless(this) || CarPlayBackgroundSession.hasSession() ||
-            CarLifeSession.usbTicket() == null || CarLifeSession.recovering() ||
+            ProjectionMode.read(this) != ProjectionMode.CARPLAY ||
             AirPlayPersistence.loadWirelessHotspotMode(this) != WirelessHotspotMode.PIONEER_VEHICLE ||
             !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported()) return
         WirelessPhoneRouter.record("wake")
@@ -974,6 +982,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun routeWirelessPhone() {
+        if (ProjectionMode.read(this) != ProjectionMode.CARPLAY) return
         if (phoneScan != null || CarPlayBackgroundSession.hasSession() || CarLifeLauncher.busy()) return
         val pioneer = com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesModel()
         if (pioneer && !listeningForWake) {
@@ -982,7 +991,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             })
             listeningForWake = true
         }
-        val ticket = CarLifeSession.usbTicket()
         val app = applicationContext
         val selected = DiPlayPreferences.phoneAddress(app)
         val scan = Thread({
@@ -1000,12 +1008,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 return@Thread
             }
             val route = WirelessPhoneRouter.choose(phones, selected)
-            val hotspot = WirelessPhoneRouter.shouldUseHotspot(pioneer, route,
-                route == WirelessPhoneRouter.Route.CARLIFE &&
-                    WirelessPhoneRouter.directAvailable(app, phones.single()))
             handler.post {
                 if (phoneScan !== worker) return@post
                 phoneScan = null
+                if (ProjectionMode.read(this) != ProjectionMode.CARPLAY) return@post
                 if (isFinishing || isDestroyed || page != "home" || !phoneHomeActive ||
                     !DiPlayPreferences.autoConnectWireless(this) || !DiPlayPreferences.autoConnect(this) ||
                     CarPlayBackgroundSession.hasSession() || DiPlayPreferences.phoneAddress(app) != selected ||
@@ -1018,13 +1024,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                     CarLifeUsbMatcher.Result.CARLIFE -> return@post
                     else -> Unit
                 }
-                WirelessPhoneRouter.record("connected=${phones.size} route=$route hotspot=$hotspot")
-                if (route == WirelessPhoneRouter.Route.CARLIFE) {
-                    if (ticket == null || ticket != CarLifeSession.usbTicket()) return@post
-                    startupHotspotCancelled = true
-                    CarLifeLauncher.open(this, direct = !hotspot, hotspot = hotspot,
-                        pioneerPhone = if (pioneer) phones.single().address else null)
-                } else if (route == WirelessPhoneRouter.Route.CARPLAY) {
+                WirelessPhoneRouter.record("connected=${phones.size} route=$route")
+                if (route == WirelessPhoneRouter.Route.CARPLAY) {
                     if (setupError != null) return@post
                     if (selected == null && phones.size == 1) {
                         DiPlayPreferences.savePhone(this, phones.single().address, phones.single().name)
@@ -1041,52 +1042,50 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private fun cancelPhoneScan() {
         phoneScan?.interrupt()
         phoneScan = null
-        manualCarLifeScan?.interrupt()
-        manualCarLifeScan = null
     }
 
-    private fun openCarLife() {
+    private fun selectProtocol(mode: ProjectionMode) {
+        if (switchingProtocol) return
+        switchingProtocol = true
         cancelPhoneScan()
         startupHotspotCancelled = true
-        if (CarLifeSession.currentTransport() == CarLifeTransport.USB &&
-            CarLifeUsbRouter.carLifeUsbAttached(this) == false) {
-            CarLifeLauncher.open(this, direct = true)
-            return
+        val previous = ProjectionMode.read(this)
+        val complete = {
+            ProjectionMode.save(this, mode)
+            intent.removeExtra("page")
+            page = "home"
+            if (!isDestroyed && !isFinishing) recreate()
         }
-        if (!CarLifeLauncher.isAvailable(this) || CarLifeLauncher.busy() ||
-            CarPlayBackgroundSession.hasSession() ||
-            !com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesModel() ||
-            !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() ||
-            AirPlayPersistence.loadWirelessHotspotMode(this) != WirelessHotspotMode.PIONEER_VEHICLE) {
-            CarLifeLauncher.open(this)
-            return
-        }
-        val app = applicationContext
-        val selected = DiPlayPreferences.phoneAddress(app)
-        val scan = Thread({
-            val worker = Thread.currentThread()
-            val phones = runCatching { WirelessPhoneRouter.connectedNow(app) }.getOrDefault(emptyList())
-            val route = WirelessPhoneRouter.choose(phones, selected)
-            val host = phones.singleOrNull()
-            val hotspot = host != null && route == WirelessPhoneRouter.Route.CARLIFE &&
-                WirelessPhoneRouter.shouldUseHotspot(true, route,
-                    WirelessPhoneRouter.directAvailable(app, host))
-            handler.post {
-                if (manualCarLifeScan !== worker) return@post
-                manualCarLifeScan = null
-                if (isFinishing || isDestroyed || page != "home" || !phoneHomeActive) return@post
-                if (route == WirelessPhoneRouter.Route.CARLIFE && host != null &&
-                    DiPlayPreferences.phoneAddress(app) == selected && !CarLifeLauncher.busy() &&
-                    !CarPlayBackgroundSession.hasSession()) {
-                    CarLifeLauncher.open(this, direct = !hotspot, hotspot = hotspot,
-                        pioneerPhone = host.address, automatic = false)
-                } else {
-                    CarLifeLauncher.open(this)
-                }
+        when (previous) {
+            ProjectionMode.CARLIFE -> {
+                CarLifeLauncher.releaseThen(failed = {
+                    switchingProtocol = false
+                    toast(getString(R.string.protocol_release_failed))
+                }, complete = complete)
             }
-        }, "carlife-manual-route")
-        manualCarLifeScan = scan
-        scan.start()
+            ProjectionMode.CARPLAY -> CarPlayBackgroundSession.stopForCarLife { handler.post { complete() } }
+            ProjectionMode.CHOOSE -> complete()
+        }
+    }
+
+    private var switchingProtocol = false
+
+    private fun lifeHome(content: LinearLayout) {
+        content.addView(label("CarLife", 28, TEXT, true))
+        content.addView(button(getString(R.string.open_carlife), true) {
+            CarLifeLauncher.startSelected(this, automatic = false)
+        }, matchButton(16, 62))
+        val options = listOf(R.string.life_direct, R.string.life_hotspot, R.string.life_smart)
+        LifeWireless.entries.forEach { mode ->
+            content.addView(button(getString(options[mode.ordinal]), ProjectionMode.wireless(this) == mode) {
+                ProjectionMode.saveWireless(this, mode)
+                render()
+            }, matchButton(10, 52))
+        }
+        content.addView(button(getString(R.string.change_protocol), false) {
+            selectProtocol(ProjectionMode.CHOOSE)
+        }, matchButton(16, 52))
+        content.addView(button(getString(R.string.settings), false) { page = "settings"; render() }, matchButton(10, 52))
     }
 
     private fun recordCamryBootDraw() {
@@ -1353,10 +1352,12 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private fun standardHeader(compact: Boolean): LinearLayout = row().apply {
         gravity = Gravity.CENTER_VERTICAL
         val logoSize = dp(if (compact) 30 else 36)
-        addView(ImageView(this@DiPlayActivity).apply {
-            setImageResource(R.drawable.ic_carplay)
-            contentDescription = getString(R.string.carplay)
-        }, LinearLayout.LayoutParams(logoSize, logoSize))
+        if (ProjectionMode.read(this@DiPlayActivity) == ProjectionMode.CARPLAY) {
+            addView(ImageView(this@DiPlayActivity).apply {
+                setImageResource(R.drawable.ic_carplay)
+                contentDescription = getString(R.string.carplay)
+            }, LinearLayout.LayoutParams(logoSize, logoSize))
+        }
         addView(column().apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(label(getString(if (page == "home") R.string.home_title else R.string.diplay), if (compact) 20 else 26, TEXT, true,
@@ -1491,6 +1492,16 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun home(content: LinearLayout) {
+        when (ProjectionMode.read(this)) {
+            ProjectionMode.CHOOSE -> {
+                content.addView(label(getString(R.string.choose_protocol), 26, TEXT, true))
+                content.addView(button("CarPlay · iPhone", true) { selectProtocol(ProjectionMode.CARPLAY) }, matchButton(24, 84))
+                content.addView(button("CarLife · Android", true) { selectProtocol(ProjectionMode.CARLIFE) }, matchButton(16, 84))
+                return
+            }
+            ProjectionMode.CARLIFE -> return lifeHome(content)
+            ProjectionMode.CARPLAY -> Unit
+        }
         val compact = isCompactLayout
         fun homeButton(title: String, primary: Boolean, click: () -> Unit) = button(title, primary, click)
         val wide = resources.configuration.screenWidthDp >= 850
@@ -1562,11 +1573,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         if (!compact) right.addView(label(getString(R.string.plug_your_iphone_into_a_usb_data_port_allow_carplay_when_y), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
         else right.addView(space(16))
         if (CarLifeLauncher.isAvailable(this)) {
-            right.addView(homeButton(getString(R.string.open_carlife), false) {
-                openCarLife()
+            right.addView(homeButton(getString(R.string.change_protocol), false) {
+                selectProtocol(ProjectionMode.CHOOSE)
             }, matchButton(height = if (compact) 54 else 68))
-            if (!compact) right.addView(label(getString(R.string.carlife_android_usb_hint), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
-            else right.addView(space(12))
+            right.addView(space(12))
         }
         right.addView(homeButton(getString(R.string.settings), false) { page = "settings"; render() }, matchButton(height = if (compact) 54 else 68))
         if (!compact) right.addView(label(getString(R.string.make_diplay_feel_right_for_your_car), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(24)) })
@@ -3978,6 +3988,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         adbCheckInProgress || vehicleProbeAuthorizationInProgress || vehicleProbeInProgress
 
     private fun startCarHotspotOnLaunch() {
+        if (ProjectionMode.read(this) != ProjectionMode.CARPLAY) return
         if (!startupHotspotEligible()) return
         val app = applicationContext
         Thread({
@@ -6605,6 +6616,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun connect(wireless: Boolean, analyticsSource: String = "manual") {
+        if (ProjectionMode.read(this) != ProjectionMode.CARPLAY) return
+        if (wireless && CarLifeUsbRouter.appleAttached(this)) return connect(false, analyticsSource)
         cancelPhoneScan()
         if (analyticsSource != "manual" && CarLifeLauncher.busy()) return
         startupHotspotCancelled = true
@@ -6631,6 +6644,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             return
         }
         val open = launchCarPlay@{
+            if (ProjectionMode.read(this) != ProjectionMode.CARPLAY) return@launchCarPlay
             if (!CarLifeLauncher.switchToCarPlay()) return@launchCarPlay
             AirPlayPersistence.saveWirelessEnabled(this, wireless)
             com.shilapi.xcertplay.analytics.ConnectionAnalytics.accept(applicationContext, wireless, analyticsSource)
@@ -6729,6 +6743,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun handleWirelessRecovery() {
+        if (ProjectionMode.read(this) != ProjectionMode.CARPLAY) return
         if (page != "wireless-recovery") return
         page = "home"; render()
         confirmWirelessReset()

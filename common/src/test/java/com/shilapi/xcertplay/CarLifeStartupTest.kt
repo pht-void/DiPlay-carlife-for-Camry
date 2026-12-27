@@ -15,7 +15,8 @@ class CarLifeStartupTest {
     @Test fun refreshOnlyOnceAndInviteOnlyMatchedPeer() {
         assertEquals(DirectAction.REFRESH, CarLifeStartup.directAction(15_000, false, false))
         assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_500, false, true))
-        assertEquals(DirectAction.INVITE, CarLifeStartup.directAction(1_500, true, true))
+        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(22_499, true, true))
+        assertEquals(DirectAction.INVITE, CarLifeStartup.directAction(22_500, true, true))
     }
 
     @Test fun onlyConnectedUnfocusedHotspotNeedsForegroundRetry() {
@@ -36,6 +37,8 @@ class CarLifeStartupTest {
     }
 
     @Test fun usbStillSwitchesToUsbTransport() {
+        assertEquals(TransportAction.USB,
+            CarLifeStartup.transportAction(usb = true, wireless = false, stopped = true, type = 2) { false })
         assertEquals(TransportAction.USB,
             CarLifeStartup.transportAction(usb = true, wireless = false, stopped = true, type = 9) { false })
     }

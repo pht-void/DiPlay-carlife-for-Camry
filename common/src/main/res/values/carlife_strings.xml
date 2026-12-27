@@ -1,4 +1,10 @@
 <resources>
+    <string name="protocol_release_failed">Connection still busy. Try switching again.</string>
+    <string name="choose_protocol">Choose a projection mode</string>
+    <string name="change_protocol">Switch mode</string>
+    <string name="life_direct">Wi-Fi Direct</string>
+    <string name="life_hotspot">Hotspot</string>
+    <string name="life_smart">Smart · Direct first, then hotspot</string>
     <string name="open_carlife">Open CarLife</string>
     <string name="carlife_android_usb_hint">Connect an Android phone over USB to start CarLife automatically.</string>
 </resources>

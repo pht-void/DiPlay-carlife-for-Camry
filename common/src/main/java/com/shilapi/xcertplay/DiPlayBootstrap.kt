@@ -74,9 +74,14 @@ internal object DiPlayPreferences {
     fun saveDefaultConnectionMode(context: Context, mode: DefaultConnectionMode) {
         prefs(context).edit().putString("default_connection_mode", mode.key).apply()
     }
-    fun autoConnectWireless(context: Context) =
-        defaultConnectionMode(context).wireless(AirPlayPersistence.loadWirelessEnabled(context))
-    fun autoConnect(context: Context) = prefs(context).getBoolean("auto_connect", false)
+    fun autoConnectWireless(context: Context): Boolean {
+        if (CarLifeLauncher.isAvailable(context) && ProjectionMode.read(context) == ProjectionMode.CARPLAY) {
+            return defaultConnectionMode(context) != DefaultConnectionMode.USB
+        }
+        return defaultConnectionMode(context).wireless(AirPlayPersistence.loadWirelessEnabled(context))
+    }
+    fun autoConnect(context: Context) = prefs(context).getBoolean("auto_connect",
+        CarLifeLauncher.isAvailable(context) && ProjectionMode.read(context) != ProjectionMode.CHOOSE)
     fun saveAutoConnect(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean("auto_connect", value).apply()
     }

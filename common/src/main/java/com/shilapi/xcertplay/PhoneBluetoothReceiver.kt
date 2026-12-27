@@ -13,6 +13,8 @@ import android.util.Log
 /** Optional DiLink wake-up path for the iPhone the user selected in connection setup. */
 class PhoneBluetoothReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val protocol = ProjectionMode.read(context)
+        if (protocol == ProjectionMode.CHOOSE) return
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED && intent.action != BluetoothDevice.ACTION_UUID) return
         if (Build.VERSION.SDK_INT >= 31 &&
             context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
@@ -33,13 +35,12 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED ||
             !DiPlayPreferences.connectOnPhoneBluetooth(context) || CarPlayBackgroundSession.hasProjection() ||
             CarLifeLauncher.busy()) return
-        if (hint == PhoneProfiles.Hint.ANDROID_NAME && DiPlayPreferences.autoConnect(context) &&
-            DiPlayPreferences.autoConnectWireless(context) && CarLifeLauncher.isAvailable(context) &&
-            Disclaimer.acceptedForCurrentVersion(context) &&
-            !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() &&
-            runCatching { device.bluetoothClass?.majorDeviceClass == android.bluetooth.BluetoothClass.Device.Major.PHONE }.getOrDefault(false)) {
-            if (CarLifeUsbRouter.startupRoute(context) == CarLifeUsbMatcher.Result.IGNORE) {
-                CarLifeLauncher.open(context, direct = true)
+        if (protocol == ProjectionMode.CARLIFE) {
+            if (hint == PhoneProfiles.Hint.ANDROID_NAME && DiPlayPreferences.autoConnect(context) &&
+                Disclaimer.acceptedForCurrentVersion(context) &&
+                !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() &&
+                runCatching { device.bluetoothClass?.majorDeviceClass == android.bluetooth.BluetoothClass.Device.Major.PHONE }.getOrDefault(false)) {
+                CarLifeLauncher.startSelected(context)
             }
             return
         }

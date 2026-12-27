@@ -20,7 +20,7 @@ fun updateChannelFor(buildType: String): String =
     requestedUpdateChannel ?: if (buildType == "debug") "beta" else "stable"
 val carLifeRuntime = providers.gradleProperty("diplayCarLifeRuntime").orNull?.let(::file)
 
-val camryVersion = providers.gradleProperty("camryVersion").getOrElse("11.4")
+val camryVersion = providers.gradleProperty("camryVersion").getOrElse("11.5")
 require(camryVersion.matches(Regex("[0-9]+([.][0-9]+)+")))
 
 // Local builds bundle the project-local identity by default. Keep it outside Git.

@@ -37,16 +37,21 @@ internal object CarLifeSession {
     @JvmStatic fun allowed(): Boolean = !suspended
     fun usbTicket(): Long? = generation.takeUnless { suspended || intentional }
     fun currentTransport(): CarLifeTransport? = arbiter.current()
-    fun canClaim(transport: CarLifeTransport): Boolean = arbiter.canClaim(transport)
-    fun claim(transport: CarLifeTransport): Boolean = arbiter.claim(transport)
-    fun claimAfterDetachedUsb(transport: CarLifeTransport, usbAttached: Boolean?): Boolean {
-        if (arbiter.canClaim(transport)) return arbiter.claim(transport)
-        if (usbAttached != false || !arbiter.switchDetachedUsbTo(transport, usbAttached)) return false
-        established = null
-        return true
+    fun connected() = established != null
+    fun wasUsb() = !suspended && !intentional && (currentTransport() == CarLifeTransport.USB ||
+        currentTransport() == null && observed?.let { sdk ->
+            runCatching { sdk.javaClass.getMethod("getConnectionType").invoke(sdk) == 2 }.getOrDefault(false)
+        } == true)
+
+    fun idle(): Boolean {
+        val sdk = observed ?: return true
+        return runCatching {
+            sdk.javaClass.getMethod("isAttached").invoke(sdk) == false &&
+                sdk.javaClass.getMethod("isConnected").invoke(sdk) == false
+        }.getOrDefault(false)
     }
+    fun claim(transport: CarLifeTransport): Boolean = arbiter.claim(transport)
     fun releaseClaim(transport: CarLifeTransport) = arbiter.release(transport)
-    fun hasActiveConnection(): Boolean = established != null || arbiter.current() != null
 
     private fun cancel() {
         reconnectUntil = 0L
@@ -115,6 +120,7 @@ internal object CarLifeSession {
                 pending = null
                 if (ticket != generation || suspended || intentional || CarPlayBackgroundSession.hasProjection()) return@Runnable
                 val sdk = observed ?: return@Runnable
+                if (wasUsb() && CarLifeLauncher.recoverRemovedUsb()) return@Runnable
                 if (CarLifeUsbAttachActivity.waitingForPermission()) {
                     schedule(reconnect)
                     return@Runnable

@@ -4,7 +4,7 @@ internal object CarLifeStartup {
     enum class DirectAction { WAIT, REFRESH, INVITE }
 
     fun directAction(elapsed: Long, matched: Boolean, refreshed: Boolean): DirectAction = when {
-        matched && elapsed >= 1_500L -> DirectAction.INVITE
+        matched && elapsed >= 22_500L -> DirectAction.INVITE
         !matched && !refreshed && elapsed >= 15_000L -> DirectAction.REFRESH
         else -> DirectAction.WAIT
     }
@@ -21,7 +21,7 @@ internal object CarLifeStartup {
         type: Int,
         attached: () -> Boolean,
     ): TransportAction = when {
-        usb && type != 2 -> TransportAction.USB
+        usb && (type != 2 || stopped) -> TransportAction.USB
         stopped && !wireless && !attached() -> TransportAction.RESUME
         else -> TransportAction.NONE
     }
