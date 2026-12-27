@@ -8,6 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PioneerCarLifeTest {
+    @Test fun expiredHotspotCannotStopNewDirectOrUsbHandshake() {
+        assertTrue(PioneerCarLife.canStopHotspot(5, 5, false))
+        assertFalse(PioneerCarLife.canStopHotspot(5, 5, true))
+        assertFalse(PioneerCarLife.canStopHotspot(9, 5, false))
+        assertFalse(PioneerCarLife.canStopHotspot(5, 9, false))
+        assertFalse(PioneerCarLife.canStopHotspot(2, 2, false))
+        assertFalse(PioneerCarLife.canStopHotspot(-1, 5, false))
+    }
+
     @Test fun connectionWinsEvenIfCallbackIsQueuedAtDeadline() {
         assertEquals(Deadline.KEEP, PioneerCarLife.deadline(true, true, true, true))
         assertEquals(Deadline.KEEP, PioneerCarLife.deadline(true, false, false, false))

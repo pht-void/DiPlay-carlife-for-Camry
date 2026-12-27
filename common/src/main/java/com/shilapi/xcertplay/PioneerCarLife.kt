@@ -78,11 +78,12 @@ internal object PioneerCarLife {
         fun stopHotspotTransport() {
             if (!ownedHotspot) return
             ownedHotspot = false
-            val connected = runCatching {
-                sdk.javaClass.getMethod("isConnected").invoke(sdk) == true
-            }.getOrDefault(true)
-            if (connected) return
             runCatching {
+                if (!canStopHotspot(mode(), sdk.javaClass.getMethod("getConnectionType").invoke(sdk) as Int,
+                        sdk.javaClass.getMethod("isConnected").invoke(sdk) as Boolean)) {
+                    WirelessPhoneRouter.record("Skip AP cleanup: transport changed or connected")
+                    return
+                }
                 sdk.javaClass.getMethod("stopConnect").invoke(sdk)
             }.onFailure {
                 WirelessPhoneRouter.record("SDK hotspot cleanup failed " + failureDetail(it))
@@ -152,13 +153,27 @@ internal object PioneerCarLife {
                         if (cancelled(expected)) return@post
                         if (!idle()) return@post stop()
                         switching = true
+                        runCatching { CarLifeDirect.releasePending(sdk) }.onFailure {
+                            failed(expected, it)
+                            return@post
+                        }
                         CarLifeDirect.cancel()
-                        worker.execute { startHotspot(expected) }
+                        awaitRadio(expected)
                     }
                 } catch (failure: Exception) {
                     failed(expected, failure)
                 }
             }
+        }
+
+        private fun awaitRadio(expected: Long) {
+            if (cancelled(expected)) return
+            if (CarLifeDirect.releasingRadio()) {
+                main.postDelayed({ awaitRadio(expected) }, 100L)
+                return
+            }
+            if (!idle()) return stop()
+            worker.execute { startHotspot(expected) }
         }
 
         private fun startHotspot(expected: Long) {
@@ -197,6 +212,9 @@ internal object PioneerCarLife {
     }
 
     internal enum class Deadline { KEEP, GRACE, RELEASE, CHECK_PHONE }
+
+    internal fun canStopHotspot(configured: Int, active: Int, connected: Boolean) =
+        configured == 5 && active == 5 && !connected
 
     internal fun deadline(connected: Boolean, attached: Boolean, deferred: Boolean, hotspot: Boolean) = when {
         connected -> Deadline.KEEP

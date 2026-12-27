@@ -21,6 +21,7 @@ internal object CarLifeSession {
     @Volatile private var intentional = false
     private var stopped = false
     @Volatile private var reconnectUntil = 0L
+    private val arbiter = CarLifeConnectionArbiter()
 
     @JvmStatic fun recovering(): Boolean = !suspended && !intentional &&
         SystemClock.elapsedRealtime() < reconnectUntil
@@ -35,6 +36,11 @@ internal object CarLifeSession {
 
     @JvmStatic fun allowed(): Boolean = !suspended
     fun usbTicket(): Long? = generation.takeUnless { suspended || intentional }
+    fun currentTransport(): CarLifeTransport? = arbiter.current()
+    fun canClaim(transport: CarLifeTransport): Boolean = arbiter.canClaim(transport)
+    fun claim(transport: CarLifeTransport): Boolean = arbiter.claim(transport)
+    fun releaseClaim(transport: CarLifeTransport) = arbiter.release(transport)
+    fun hasActiveConnection(): Boolean = established != null || arbiter.current() != null
 
     private fun cancel() {
         reconnectUntil = 0L
@@ -49,6 +55,8 @@ internal object CarLifeSession {
         intentional = true
         PioneerCarLife.stop()
         cancel()
+        established = null
+        arbiter.release()
     }
 
     fun activate() {
@@ -58,17 +66,23 @@ internal object CarLifeSession {
     }
 
     fun releaseForCarPlay(): Boolean {
+        established = null
+        arbiter.release()
         if (suspended && stopped) return true
         suspended = true
         PioneerCarLife.stop()
+        val directStopped = observed?.let { sdk ->
+            runCatching { CarLifeDirect.releasePending(sdk) }
+                .onFailure { Log.w("CarLifeSession", "Direct release failed", it) }.getOrDefault(false)
+        } == true
         cancel()
         CarLifeAudio.release()
         CarLifeNavigation.release()
         val sdk = observed ?: return true
         return runCatching {
-            sdk.javaClass.getMethod("stopConnect").invoke(sdk)
+            if (!directStopped) sdk.javaClass.getMethod("stopConnect").invoke(sdk)
             stopped = sdk.javaClass.getMethod("isAttached").invoke(sdk) == false
-            stopped
+            true
         }.onFailure { Log.w("CarLifeSession", "Release failed", it) }.getOrDefault(false)
     }
 
@@ -114,6 +128,18 @@ internal object CarLifeSession {
         }
     }
 
+    fun directIdle(): Boolean {
+        val sdk = observed ?: return false
+        if (established != null || suspended || intentional) return false
+        return runCatching {
+            sdk.javaClass.getMethod("getConnectionType").invoke(sdk) == 9 &&
+                sdk.javaClass.getMethod("getFeature", String::class.java, Int::class.javaPrimitiveType)
+                    .invoke(sdk, "CONNECT_TYPE", 0) == 9 &&
+                sdk.javaClass.getMethod("isAttached").invoke(sdk) == false &&
+                sdk.javaClass.getMethod("isConnected").invoke(sdk) == false
+        }.getOrDefault(false)
+    }
+
     fun observe(sdk: Any) {
         if (observed === sdk) return
         val type = Class.forName("com.baidu.carlife.sdk.ConnectionChangeListener")
@@ -155,6 +181,7 @@ internal object CarLifeSession {
             "onConnectionDetached" -> {
                 val previous = established ?: return
                 established = null
+                arbiter.release(previous)
                 PioneerCarLife.detached(previous)
                 if (previous == CarLifeTransport.WIFI_DIRECT && !suspended && !intentional) {
                     reconnectUntil = SystemClock.elapsedRealtime() + 60_000
@@ -171,6 +198,11 @@ internal object CarLifeSession {
                     5 -> CarLifeTransport.WIFI_HOTSPOT
                     9 -> CarLifeTransport.WIFI_DIRECT
                     else -> return
+                }
+                if (!arbiter.claim(transport)) {
+                    Log.w("CarLifeSession", "Ignoring competing transport " + transport + " owner=" + arbiter.current())
+                    runCatching { sdk.javaClass.getMethod("stopConnect").invoke(sdk) }
+                    return
                 }
                 if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established()
                 activate()

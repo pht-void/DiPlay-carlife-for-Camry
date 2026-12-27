@@ -1,13 +1,22 @@
 package com.shilapi.xcertplay
 
+import com.shilapi.xcertplay.CarLifeStartup.DirectAction
 import com.shilapi.xcertplay.CarLifeStartup.TransportAction
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CarLifeStartupTest {
-    @Test fun fastDiscoveryOnlyForRememberedPhones() {
-        assertEquals(1_000L, CarLifeStartup.refreshDelay(true))
-        assertEquals(15_000L, CarLifeStartup.refreshDelay(false))
+    @Test fun leaveTimeForPhoneInitiatedNegotiation() {
+        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_000, false, false))
+        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_500, true, false))
+        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(14_999, false, false))
+        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(22_499, true, false))
+    }
+
+    @Test fun refreshOnlyOnceAndInviteOnlyMatchedPeer() {
+        assertEquals(DirectAction.REFRESH, CarLifeStartup.directAction(15_000, false, false))
+        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(22_500, false, true))
+        assertEquals(DirectAction.INVITE, CarLifeStartup.directAction(22_500, true, true))
     }
 
     @Test fun onlyConnectedUnfocusedHotspotNeedsForegroundRetry() {

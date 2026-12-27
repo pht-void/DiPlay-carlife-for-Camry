@@ -2131,6 +2131,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(retryAfterCarLife)
         vpnRootGeneration++
         vpnRootFailureDialog?.dismiss()
         vpnRootFailureDialog = null
@@ -6366,7 +6367,12 @@ class CarPlayHostActivity : ComponentActivity() {
         AirPlayPersistence.saveMaximumDetectedDisplay(this, width, height)
     }
 
+    private val retryAfterCarLife = Runnable {
+        if (wirelessEnabled && !isFinishing && !isDestroyed && !CarLifeSession.allowed()) maybeStartCarPlay()
+    }
+
     private fun maybeStartCarPlay() {
+        mainHandler.removeCallbacks(retryAfterCarLife)
         if (shuttingDown.get() || pendingVehicleTeardown != null) return
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
             if (!adoptBackgroundSession()) mainHandler.postDelayed({ maybeStartCarPlay() }, 500)
@@ -6404,6 +6410,10 @@ class CarPlayHostActivity : ComponentActivity() {
             pendingDisplaySize != null ||
             controller != null
         ) {
+            return
+        }
+        if (wirelessEnabled && CarLifeDirect.releasingRadio()) {
+            mainHandler.postDelayed(retryAfterCarLife, 100L)
             return
         }
         // The first session must already carry the cluster stream; a later route reconnects CarPlay.

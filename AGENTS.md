@@ -27,7 +27,7 @@ Lint baselines (`common/`, `shared/`, `pioneer-adapter/`) freeze legacy findings
 
 Set `ANDROID_HOME` or `local.properties` if Gradle cannot find the SDK.
 
-Use the mobile versionName format Carplay&Carlife凯美瑞A导航_R<version> for future builds.
+Use the mobile versionName format R<version> and app label Carplay&Carlife凯美瑞A导航互联 for future builds.
 Update the camryVersion default in mobile/build.gradle.kts when advancing the release.
 
 ## Camry MFi identity

@@ -5,7 +5,11 @@ import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pManager
@@ -14,6 +18,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.Keep
+import androidx.core.content.ContextCompat
 import java.util.WeakHashMap
 
 @Keep
@@ -23,6 +28,7 @@ internal object CarLifeDirect {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
     private var current: Attempt? = null
+    @Volatile private var releasing: Attempt? = null
     private class RetryWindow(var count: Int = 0, var next: Long = 0)
     private val retries = WeakHashMap<Any, RetryWindow>()
     private val prefs get() = app.getSharedPreferences("carlife_direct", Context.MODE_PRIVATE)
@@ -37,7 +43,8 @@ internal object CarLifeDirect {
     }
 
     @JvmStatic @Synchronized fun retryBonded(owner: Any, device: BluetoothDevice): Boolean {
-        if (CarLifeSession.usbTicket() == null || CarPlayBackgroundSession.hasProjection()) return false
+        val ticket = CarLifeSession.usbTicket() ?: return false
+        if (CarPlayBackgroundSession.hasProjection() || releasing?.ticket == ticket) return false
         val window = retries.getOrPut(owner) { RetryWindow() }
         val now = SystemClock.elapsedRealtime()
         if (now < window.next) return false
@@ -63,14 +70,14 @@ internal object CarLifeDirect {
         if (socket == null || channel == null) return
         val ticket = CarLifeSession.usbTicket() ?: return
         main.post {
-            if (ticket != CarLifeSession.usbTicket() || current?.socket === socket) return@post
+            if (ticket != CarLifeSession.usbTicket() || current?.socket === socket || releasing?.ticket == ticket) return@post
             if (!PioneerCarLife.accepts(socket.remoteDevice.address)) return@post
             val manager = app.getSystemService(WifiP2pManager::class.java) ?: return@post
             cancel()
             val attempt = Attempt(socket, channel, manager, ticket)
             current = attempt
             Log.i(TAG, "Bluetooth handshake, watching Wi-Fi Direct")
-            attempt.run()
+            attempt.startWatching()
         }
     }
 
@@ -79,8 +86,36 @@ internal object CarLifeDirect {
             main.post { current?.takeIf { it.ticket != CarLifeSession.usbTicket() }?.let { cancel() } }
             return
         }
-        current?.let(main::removeCallbacks)
+        current?.stopWatching()
         current = null
+    }
+
+    fun releasingRadio() = releasing != null
+
+    fun releasePending(sdk: Any): Boolean {
+        val attempt = current ?: return false
+        if (!attempt.requestedRadio()) return false
+        if (!CarLifeHandoff.canRelease(
+                sdk.javaClass.getMethod("getConnectionType").invoke(sdk) as Int,
+                sdk.javaClass.getMethod("isAttached").invoke(sdk) as Boolean,
+                sdk.javaClass.getMethod("isConnected").invoke(sdk) as Boolean,
+            )) return false
+        cancel()
+        releasing = attempt
+        try {
+            sdk.javaClass.getMethod("stopConnect").invoke(sdk)
+        } catch (failure: Exception) {
+            releasing = null
+            throw failure
+        }
+        main.postDelayed({
+            if (releasing === attempt) {
+                Log.w(TAG, "Direct release timed out")
+                releasing = null
+            }
+        }, 2_000L)
+        attempt.finishDiscovery()
+        return true
     }
 
     fun established() {
@@ -111,62 +146,157 @@ internal object CarLifeDirect {
         val ticket: Long,
     ) : Runnable {
         private val start = SystemClock.elapsedRealtime()
-        private var invited = false
+        private var invitedAddress: String? = null
+        private var inviteAt = 0L
+        private var inviteMissingChecks = 0
         private var refreshed = false
+        private var discoveryAccepted = false
         private var formed = false
+        private var listening = false
+        private val endFastWindow = Runnable { stopListening() }
+        private val checkChangedPeers = Runnable { query(fresh = true) }
+        private val peerChanges = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (!listening || !active()) return
+                main.removeCallbacks(checkChangedPeers)
+                main.postDelayed(checkChangedPeers, 150L)
+            }
+        }
+
+        fun startWatching() {
+            runCatching {
+                val remote = socket.remoteDevice
+                if (remote.bondState == BluetoothDevice.BOND_BONDED &&
+                    remote.address == prefs.getString("lastPhone", null) &&
+                    prefs.getString(remote.address, null)?.let(::validAddress) == true) {
+                    val filter = IntentFilter(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
+                    ContextCompat.registerReceiver(app, peerChanges, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                    listening = true
+                    main.postDelayed(endFastWindow, 15_000L)
+                }
+            }.onFailure { Log.w(TAG, "Peer events unavailable", it) }
+            run()
+        }
+
+        private fun stopListening() {
+            if (!listening) return
+            listening = false
+            main.removeCallbacks(checkChangedPeers)
+            main.removeCallbacks(endFastWindow)
+            runCatching { app.unregisterReceiver(peerChanges) }
+        }
+
+        fun stopWatching() {
+            main.removeCallbacks(this)
+            stopListening()
+        }
         private val elapsed get() = SystemClock.elapsedRealtime() - start
+
+        fun requestedRadio() = !formed && (refreshed || invitedAddress != null)
+
+        private val handoff = CarLifeHandoff()
+
+        fun finishDiscovery() {
+            if (!discoveryAccepted) return checkRelease()
+            runCatching {
+                manager.stopPeerDiscovery(channel, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() = checkRelease()
+                    override fun onFailure(reason: Int) {
+                        Log.w(TAG, "Discovery stop failed code=$reason")
+                        checkRelease()
+                    }
+                })
+            }.onFailure { checkRelease() }
+        }
+
+        private fun checkRelease() {
+            if (releasing !== this) return
+            runCatching {
+                manager.requestPeers(channel) { peers ->
+                    if (releasing !== this) return@requestPeers
+                    val busy = peers.deviceList.any {
+                        it.deviceAddress.equals(invitedAddress, true) &&
+                            (it.status == WifiP2pDevice.INVITED || it.status == WifiP2pDevice.CONNECTED)
+                    }
+                    if (handoff.ready(busy)) {
+                        releasing = null
+                        Log.i(TAG, "Direct release confirmed")
+                    } else main.postDelayed({ checkRelease() }, 150L)
+                }
+            }.onFailure { Log.w(TAG, "Direct release check unavailable", it) }
+        }
 
         private fun active() = current === this && ticket == CarLifeSession.usbTicket() &&
             !formed && socket.isConnected && elapsed < 60_000 && !CarPlayBackgroundSession.hasProjection() &&
             !CarLifeUsbAttachActivity.waitingForPermission()
 
         override fun run() {
+            if (!active()) return stopWatching()
+            main.postDelayed(this, 2_500L)
+            query(fresh = false)
+        }
+
+        private fun query(fresh: Boolean) {
             if (!active()) return
-            main.postDelayed(this, if (elapsed < 5_000) 500L else 2_500L)
             runCatching {
                 manager.requestConnectionInfo(channel) { info ->
                     if (!active()) return@requestConnectionInfo
+                    if (info == null) stopListening()
                     if (info?.groupFormed == true) {
                         formed = true
-                        main.removeCallbacks(this)
+                        stopWatching()
                         Log.i(TAG, "Group formed, owner=" + info.isGroupOwner)
                     } else {
                         runCatching { manager.requestPeers(channel) { peers ->
-                            runCatching { inspect(peers.deviceList) }.onFailure { Log.w(TAG, "Peer check failed", it) }
+                            runCatching { inspect(peers.deviceList, fresh) }.onFailure { Log.w(TAG, "Peer check failed", it) }
                         } }.onFailure { Log.w(TAG, "Peer list unavailable", it) }
                     }
                 }
             }.onFailure { Log.w(TAG, "Direct channel unavailable", it) }
         }
 
-        private fun inspect(peers: Collection<WifiP2pDevice>) {
+        private fun inspect(peers: Collection<WifiP2pDevice>, fresh: Boolean) {
             if (!active()) return
             val remote = socket.remoteDevice
             val known = prefs.getString(remote.address, null)
             val peer = peers.singleOrNull { known != null && known.equals(it.deviceAddress, true) }
             Log.i(TAG, "peers=" + peers.size + " states=" + peers.map { it.status } +
                 " known=" + (known != null) + " match=" + (peer != null))
-            if (invited || peers.any { it.status == WifiP2pDevice.INVITED || it.status == WifiP2pDevice.CONNECTED }) return
-            if (elapsed >= 1_500 && peer?.status == WifiP2pDevice.AVAILABLE &&
+            val busy = peers.any { it.status == WifiP2pDevice.INVITED || it.status == WifiP2pDevice.CONNECTED }
+            if (invitedAddress != null && fresh) {
+                if (busy || elapsed < inviteAt + 8_000L) {
+                    inviteMissingChecks = 0
+                } else if (++inviteMissingChecks >= 2) {
+                    invitedAddress = null
+                    inviteMissingChecks = 0
+                    Log.w(TAG, "Invite no longer visible, returning to direct discovery")
+                }
+            }
+            if (invitedAddress != null) return
+            if (busy) return stopListening()
+            val action = CarLifeStartup.directAction(elapsed, peer != null, refreshed)
+            if (action == CarLifeStartup.DirectAction.INVITE && peer?.status == WifiP2pDevice.AVAILABLE &&
                 remote.bondState == BluetoothDevice.BOND_BONDED && validAddress(peer.deviceAddress)) {
-                invited = true
+                invitedAddress = peer.deviceAddress
+                inviteAt = elapsed
+                inviteMissingChecks = 0
                 val config = WifiP2pConfig().apply {
                     deviceAddress = peer.deviceAddress
                     groupOwnerIntent = 14
                 }
                 manager.connect(channel, config, listener("Invite"))
-            } else if (elapsed >= CarLifeStartup.refreshDelay(known != null) && peer == null && !refreshed) {
+            } else if (action == CarLifeStartup.DirectAction.REFRESH) {
                 refreshed = true
                 manager.discoverPeers(channel, listener("Refresh"))
             }
         }
 
         private fun listener(operation: String) = object : WifiP2pManager.ActionListener {
-            override fun onSuccess() { Log.i(TAG, "$operation accepted") }
+            override fun onSuccess() {
+                if (operation == "Refresh") discoveryAccepted = true
+                Log.i(TAG, "$operation accepted")
+            }
             override fun onFailure(reason: Int) {
-                if (operation == "Invite" && elapsed < 22_500) {
-                    main.postDelayed({ if (active()) invited = false }, 22_500 - elapsed)
-                }
                 Log.w(TAG, "$operation failed code=$reason")
             }
         }

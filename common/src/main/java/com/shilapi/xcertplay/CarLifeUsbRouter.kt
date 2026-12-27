@@ -208,6 +208,10 @@ class CarLifeUsbRouter : BroadcastReceiver() {
                 Log.i(TAG, "Scanner owns accessory, skipping duplicate launch "+device.deviceName)
                 return
             }
+            if (!CarLifeSession.canClaim(CarLifeTransport.USB)) {
+                Log.i(TAG, "USB CarLife ignored while " + CarLifeSession.currentTransport() + " is active")
+                return
+            }
             if (CarPlayBackgroundSession.hasProjection() || !Disclaimer.acceptedForCurrentVersion(context)) return
             val now = SystemClock.elapsedRealtime()
             if (lastNode == device.deviceName && now - lastLaunch < 5000) return

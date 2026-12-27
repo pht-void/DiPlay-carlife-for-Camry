@@ -186,8 +186,28 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     fun open(context: Context, direct: Boolean = false, usb: Boolean = false, hotspot: Boolean = false,
         pioneerPhone: String? = null, automatic: Boolean = true) {
         if (!isAvailable(context)) return
-        if ((direct || hotspot) && (busy() || CarPlayBackgroundSession.hasProjection())) return
-        if (launching) return
+        val requestedTransport = when {
+            usb -> CarLifeTransport.USB
+            hotspot -> CarLifeTransport.WIFI_HOTSPOT
+            direct -> CarLifeTransport.WIFI_DIRECT
+            else -> null
+        }
+        if (requestedTransport == null && CarLifeSession.hasActiveConnection()) {
+            showProjection()
+            return
+        }
+        if (requestedTransport != null && !CarLifeSession.claim(requestedTransport)) {
+            Log.i("CarLifeRuntime", "Connection already owned by " + CarLifeSession.currentTransport())
+            return
+        }
+        if ((direct || hotspot) && (busy() || CarPlayBackgroundSession.hasProjection())) {
+            requestedTransport?.let(CarLifeSession::releaseClaim)
+            return
+        }
+        if (launching) {
+            requestedTransport?.let(CarLifeSession::releaseClaim)
+            return
+        }
         launching = true
         val ticket = ++launchGeneration
         val app = context.applicationContext
@@ -211,6 +231,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
                     if (ticket == launchGeneration) launching = false
                 }, 10_000L)
             }.onFailure {
+                requestedTransport?.let(CarLifeSession::releaseClaim)
                 launching = false
                 directUntil = 0L
                 pendingPhone = null
