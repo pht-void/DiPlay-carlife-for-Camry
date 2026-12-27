@@ -2,6 +2,7 @@ package com.shilapi.xcertplay
 
 import android.app.Activity
 import android.app.Application
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.content.Context
@@ -25,7 +26,9 @@ class CamryApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        if (ProjectionMode.read(this) == ProjectionMode.CARLIFE) enableCarLife()
+        if (ProjectionMode.read(this) == ProjectionMode.CARLIFE) {
+            if (Build.VERSION.SDK_INT >= 29) CarLifeLauncher.install(this) else enableCarLife()
+        }
     }
 
     fun enableCarLife() {
@@ -102,6 +105,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     private lateinit var app: Application
 
     fun install(application: Application) {
+        if (::app.isInitialized && app === application) return
         app = application
         app.registerActivityLifecycleCallbacks(this)
     }
@@ -397,6 +401,12 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             CarLifeModeSwitch.detach()
             resumedActivity = null
             foreground = false
+        }
+    }
+
+    override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+        if (activity.javaClass.name == ACTIVITY_CLASS && ProjectionMode.read(activity) == ProjectionMode.CARLIFE) {
+            (activity.application as? CamryApplication)?.enableCarLife()
         }
     }
 

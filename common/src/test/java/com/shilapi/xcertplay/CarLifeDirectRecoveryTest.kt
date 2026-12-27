@@ -18,6 +18,16 @@ class CarLifeDirectRecoveryTest {
     private var busy = false
     private var rebuilds = 0
 
+    @Test fun onlySinglePreviouslyConfirmedClientCanResume() {
+        val saved = "3e:11:22:33:44:55"
+        val other = "4e:11:22:33:44:56"
+        assertEquals(true, CarLifePeerRecovery.matches(true, saved, listOf(saved.uppercase())))
+        assertEquals(false, CarLifePeerRecovery.matches(false, saved, listOf(saved)))
+        assertEquals(false, CarLifePeerRecovery.matches(true, saved, listOf(other)))
+        assertEquals(false, CarLifePeerRecovery.matches(true, saved, listOf(saved, other)))
+        assertEquals(false, CarLifePeerRecovery.matches(true, saved, emptyList()))
+    }
+
     private fun arm() = recovery.arm({ eligible }, { busy }) { rebuilds++ }
     private fun advance(seconds: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
 

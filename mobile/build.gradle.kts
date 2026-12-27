@@ -20,7 +20,7 @@ fun updateChannelFor(buildType: String): String =
     requestedUpdateChannel ?: if (buildType == "debug") "beta" else "stable"
 val carLifeRuntime = providers.gradleProperty("diplayCarLifeRuntime").orNull?.let(::file)
 
-val camryVersion = providers.gradleProperty("camryVersion").getOrElse("11.8")
+val camryVersion = providers.gradleProperty("camryVersion").getOrElse("11.9")
 require(camryVersion.matches(Regex("[0-9]+([.][0-9]+)+")))
 
 // Local builds bundle the project-local identity by default. Keep it outside Git.
@@ -40,7 +40,7 @@ android {
         applicationId = "com.gtmc.app.fengyunyx.b819"
         minSdk = 23
         targetSdk = 37
-        versionCode = 6009
+        versionCode = 6010
         versionName = "R$camryVersion"
         manifestPlaceholders["carlifeComponentsEnabled"] = (carLifeRuntime != null).toString()
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }

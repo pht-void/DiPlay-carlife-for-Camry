@@ -70,6 +70,7 @@ internal object CarLifeSession {
     fun releaseClaim(transport: CarLifeTransport) = arbiter.release(transport)
 
     private fun cancel() {
+        CarLifePeerRecovery.cancel()
         directRecovery.cancel()
         reconnectUntil = 0L
         generation++
@@ -160,12 +161,13 @@ internal object CarLifeSession {
 
     private fun watchDirectReconnect(sdk: Any) {
         val ticket = usbTicket() ?: return
+        fun eligible() = ticket == usbTicket() && observed === sdk && arbiter.current() == null &&
+            waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
+        fun busy() = CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio()
+        CarLifePeerRecovery.schedule(sdk) { eligible() && !busy() }
         directRecovery.arm(
-            eligible = {
-                ticket == usbTicket() && observed === sdk && arbiter.current() == null &&
-                    waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
-            },
-            negotiating = { CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio() },
+            eligible = ::eligible,
+            negotiating = { busy() || CarLifePeerRecovery.waiting() },
         ) {
             CarLifeTiming.mark("rebuild_direct")
             cancel()
@@ -236,6 +238,7 @@ internal object CarLifeSession {
     private fun changed(sdk: Any, event: String) {
         when (event) {
             "onConnectionAttached" -> {
+                CarLifePeerRecovery.cancel()
                 directRecovery.cancel()
                 CarLifeTiming.mark("attached")
             }
@@ -269,7 +272,7 @@ internal object CarLifeSession {
                     if (established == null) runCatching { sdk.javaClass.getMethod("stopConnect").invoke(sdk) }
                     return
                 }
-                if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established()
+                if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established(sdk)
                 activate()
                 PioneerCarLife.connected(transport)
                 if (transport == CarLifeTransport.WIFI_HOTSPOT) verifyHotspotForeground(sdk)
