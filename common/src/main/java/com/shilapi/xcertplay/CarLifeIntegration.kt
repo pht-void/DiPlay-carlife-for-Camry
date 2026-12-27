@@ -163,8 +163,8 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         } else {
             val busy = CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(app) != false ||
                 CarLifeDirect.releasingRadio() || active == LifeWireless.DIRECT && CarLifeDirect.negotiating()
-            wirelessPlan.next(SystemClock.elapsedRealtime(), active, CarHotspotStatus.isEnabled(app), busy,
-                vehicleAp = PioneerCarLife.managingHotspot())
+            wirelessPlan.next(active, CarHotspotStatus.isEnabled(app), CarLifeTiming.knownHotspotNetwork(app),
+                busy || PioneerCarLife.managingHotspot())
         }
         if (next == null || next == LifeWireless.DIRECT && !supportsDirect(app)) {
             main.postDelayed(checkWireless, 1000L)
@@ -186,9 +186,9 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             watchWireless()
             return
         }
-        WirelessPhoneRouter.record("Idle wireless handoff to $next")
+        WirelessPhoneRouter.record("Wireless route signal: handoff to $next")
         CarLifeTiming.mark("handoff_to_$next")
-        releaseThen(failed = { WirelessPhoneRouter.record("Wireless release not confirmed") }) {
+        releaseThen(wirelessChange = true, failed = { WirelessPhoneRouter.record("Wireless release not confirmed") }) {
             if (CarLifeUsbRouter.startupRoute(app) == CarLifeUsbMatcher.Result.CARLIFE) return@releaseThen
             if (foreground && ProjectionMode.read(app) == ProjectionMode.CARLIFE) {
                 val selected = ProjectionMode.wireless(app)
@@ -237,8 +237,10 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         }.getOrDefault(true)
     }
 
-    fun releaseThen(failed: () -> Unit = {}, complete: () -> Unit) {
-        if (releasing || !switchToCarPlay()) return failed()
+    fun releaseThen(wirelessChange: Boolean = false, failed: () -> Unit = {}, complete: () -> Unit) {
+        if (releasing) return failed()
+        if (wirelessChange && foreground) CarLifeSession.protectTransition()
+        if (!switchToCarPlay()) return failed()
         releasing = true
         val token = launchGeneration
         val deadline = SystemClock.elapsedRealtime() + 5000L
@@ -283,8 +285,13 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             return
         }
         if (!automatic && CarLifeSession.currentTransport() != null) {
-            if (CarLifeDirect.negotiating() || CarLifeUsbAttachActivity.waitingForPermission()) return showProjection()
-            releaseThen { startSelected(context, automatic = false) }
+            val selected = ProjectionMode.wireless(context)
+            val waiting = CarLifeSession.waitingWireless()
+            if (CarLifeDirect.negotiating() || CarLifeUsbAttachActivity.waitingForPermission() ||
+                (waiting != null && (selected == LifeWireless.SMART || selected == waiting))) {
+                return showProjection()
+            }
+            releaseThen(wirelessChange = true) { startSelected(context, automatic = false) }
             return
         }
         routeWireless(context.applicationContext, ProjectionMode.wireless(context), automatic)
@@ -330,6 +337,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         Log.i("CarLifeRuntime", "Projection activity resumed")
         launching = false
         initialized = true
+        if (releasing && CarLifeSession.transitionProtected() && ProjectionMode.read(activity) == ProjectionMode.CARLIFE) return
         if (ProjectionMode.read(activity) != ProjectionMode.CARLIFE || !CarLifeSession.allowed() || CarPlayBackgroundSession.hasProjection()) {
             activity.finish()
             return
@@ -356,6 +364,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         directUntil = 0L
         watchWireless()
         if ((!requested && !hotspot) || CarPlayBackgroundSession.hasProjection()) return
+        CarLifeSession.protectTransition()
         if (phone != null && hotspot) {
             PioneerCarLife.begin(app, phone, sdk, false, automatic)
             return
@@ -378,6 +387,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
 
     override fun onActivityPaused(activity: Activity) {
         if (resumedActivity?.get() === activity) {
+            CarLifeSession.endTransition()
             stopWatching()
             CarLifeModeSwitch.detach()
             resumedActivity = null

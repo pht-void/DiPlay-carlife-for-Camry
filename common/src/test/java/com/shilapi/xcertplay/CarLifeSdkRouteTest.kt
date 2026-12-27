@@ -9,6 +9,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [25])
 class CarLifeSdkRouteTest {
+    @Test fun transitionProtectionSurvivesReleaseButExpiresAndHonorsExplicitExit() {
+        CarLifeSession.activate()
+        CarLifeSession.protectTransition()
+        try {
+            check(CarLifeSession.releaseForCarPlay())
+            check(CarLifeSession.recovering())
+            CarLifeSession.activate()
+            check(CarLifeSession.recovering())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1501))
+            check(!CarLifeSession.recovering())
+            CarLifeSession.protectTransition()
+            CarLifeSession.manualDisconnect()
+            check(!CarLifeSession.recovering())
+        } finally {
+            CarLifeSession.endTransition()
+            CarLifeSession.activate()
+        }
+    }
+
     @Test fun profilesAreSeparateAndUsbCannotReplaceThem() {
         val app = RuntimeEnvironment.getApplication()
         CarLifeTiming.begin(CarLifeTransport.WIFI_DIRECT)

@@ -2,33 +2,30 @@ package com.shilapi.xcertplay
 
 internal class CarLifeWirelessPlan {
     private var waiting: LifeWireless? = null
-    private var since = 0L
     private var hotspotWasOn: Boolean? = null
+    private var knownNetwork = false
 
     fun reset() {
         waiting = null
         hotspotWasOn = null
+        knownNetwork = false
     }
 
-    fun next(now: Long, active: LifeWireless, hotspotOn: Boolean?, busy: Boolean,
-        vehicleAp: Boolean = false): LifeWireless? {
+    fun next(active: LifeWireless, hotspotOn: Boolean?, onKnownNetwork: Boolean, busy: Boolean): LifeWireless? {
         val changed = waiting != active
-        if (changed || busy) {
-            since = now
-            waiting = active
-        }
-        val apChanged = !changed && hotspotWasOn != null && hotspotOn != null && hotspotOn != hotspotWasOn
-        if (hotspotOn != null) hotspotWasOn = hotspotOn
+        val apStarted = hotspotWasOn == false && hotspotOn == true
+        val apStopped = hotspotWasOn == true && hotspotOn == false
+        val joined = !knownNetwork && onKnownNetwork
+        val left = knownNetwork && !onKnownNetwork
+        waiting = active
+        if (changed || hotspotOn != null) hotspotWasOn = hotspotOn
+        knownNetwork = onKnownNetwork
         if (busy || changed) return null
-        val timeout = when {
-            active == LifeWireless.DIRECT -> 10_000L
-            vehicleAp -> 60_000L
-            else -> 14_000L
+        return when {
+            active == LifeWireless.DIRECT && (apStarted || joined) -> LifeWireless.HOTSPOT
+            active == LifeWireless.HOTSPOT && !onKnownNetwork && (apStopped || left && hotspotOn == false) -> LifeWireless.DIRECT
+            else -> null
         }
-        val newRoute = apChanged && (hotspotOn == true) == (active == LifeWireless.DIRECT)
-        if (now - since < timeout && !newRoute) return null
-        reset()
-        return if (active == LifeWireless.DIRECT) LifeWireless.HOTSPOT else LifeWireless.DIRECT
     }
 
     companion object {

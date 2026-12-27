@@ -139,6 +139,7 @@ internal object PioneerCarLife {
                     WirelessPhoneRouter.record("AP wait expired")
                     stopHotspotTransport()
                     stop()
+                    CarLifeLauncher.hotspotFailed()
                     return
                 }
                 Deadline.CHECK_PHONE -> Unit

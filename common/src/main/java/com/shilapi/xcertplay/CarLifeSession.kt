@@ -25,10 +25,21 @@ internal object CarLifeSession {
     @Volatile private var intentional = false
     private var stopped = false
     @Volatile private var reconnectUntil = 0L
+    @Volatile private var transitionUntil = 0L
     private val arbiter = CarLifeConnectionArbiter()
 
-    @JvmStatic fun recovering(): Boolean = !suspended && !intentional &&
-        SystemClock.elapsedRealtime() < reconnectUntil
+    fun protectTransition() {
+        transitionUntil = SystemClock.elapsedRealtime() + 1500L
+    }
+
+    fun endTransition() {
+        transitionUntil = 0L
+    }
+
+    fun transitionProtected() = SystemClock.elapsedRealtime() < transitionUntil
+
+    @JvmStatic fun recovering(): Boolean = transitionProtected() ||
+        (!suspended && !intentional && SystemClock.elapsedRealtime() < reconnectUntil)
 
     @JvmStatic fun backgroundIfIdle(activity: Activity, nonRoot: Boolean) {
         if (recovering()) {
@@ -67,6 +78,7 @@ internal object CarLifeSession {
     }
 
     @JvmStatic fun manualDisconnect() {
+        endTransition()
         intentional = true
         PioneerCarLife.stop()
         cancel()
@@ -237,6 +249,7 @@ internal object CarLifeSession {
                 if (transport == CarLifeTransport.WIFI_HOTSPOT) verifyHotspotForeground(sdk)
                 if (transport == established) return
                 established = transport
+                endTransition()
                 CarLifeLauncher.established(transport)
                 if (transport == CarLifeTransport.WIFI_DIRECT || transport == CarLifeTransport.WIFI_HOTSPOT) {
                     Log.i("CarLifeDirect", "Wireless projection established foreground=" + CarLifeLauncher.inForeground())

@@ -19,47 +19,49 @@ class CarLifeWirelessPlanTest {
         assertEquals(DIRECT, CarLifeWirelessPlan.first(SMART, null, false, true))
     }
 
-    @Test fun idleRoutesAlternateWithoutImmediateBounce() {
-        assertNull(plan.next(0, DIRECT, false, false))
-        assertNull(plan.next(9_999, DIRECT, false, false))
-        assertEquals(HOTSPOT, plan.next(10_000, DIRECT, false, false))
-        assertNull(plan.next(11_000, HOTSPOT, true, false))
-        assertNull(plan.next(24_999, HOTSPOT, true, false))
-        assertEquals(DIRECT, plan.next(25_000, HOTSPOT, true, false))
-        assertNull(plan.next(26_000, DIRECT, true, false))
+    @Test fun noElapsedTimeOrMissingPeerAloneCanChangeTransport() {
+        repeat(180) {
+            assertNull(plan.next(DIRECT, false, false, false))
+        }
+        repeat(180) {
+            assertNull(plan.next(HOTSPOT, false, true, false))
+        }
     }
 
-    @Test fun managedVehicleHotspotGetsTimeToJoin() {
-        assertNull(plan.next(0, HOTSPOT, true, false, vehicleAp = true))
-        assertNull(plan.next(59_999, HOTSPOT, true, false, vehicleAp = true))
-        assertEquals(DIRECT, plan.next(60_000, HOTSPOT, true, false, vehicleAp = true))
+    @Test fun managedVehicleHotspotDoesNotMoveDuringPreparation() {
+        assertNull(plan.next(HOTSPOT, true, false, true))
+        assertNull(plan.next(HOTSPOT, false, false, true))
+        assertNull(plan.next(HOTSPOT, false, false, false))
     }
 
-    @Test fun usbOrHandshakeResetsIdleWindow() {
-        plan.next(0, DIRECT, false, false)
-        assertNull(plan.next(11_000, DIRECT, false, true))
-        assertNull(plan.next(20_999, DIRECT, false, false))
-        assertEquals(HOTSPOT, plan.next(21_000, DIRECT, false, false))
+    @Test fun usbOrHandshakeConsumesStaleSignals() {
+        plan.next(DIRECT, false, false, false)
+        assertNull(plan.next(DIRECT, true, true, true))
+        assertNull(plan.next(DIRECT, true, true, false))
     }
 
-    @Test fun newApCanWakeIdleDirectButNeverInterruptsHandshake() {
-        plan.next(0, DIRECT, false, false)
-        assertEquals(HOTSPOT, plan.next(2000, DIRECT, true, false))
-        plan.next(3000, DIRECT, false, false)
-        assertNull(plan.next(60_000, DIRECT, true, true))
-        assertNull(plan.next(61_000, DIRECT, true, false))
+    @Test fun newApCanWakeIdleDirect() {
+        plan.next(DIRECT, false, false, false)
+        assertEquals(HOTSPOT, plan.next(DIRECT, true, false, false))
+        assertNull(plan.next(HOTSPOT, true, false, false))
     }
 
-    @Test fun manualSdkChangeAndPauseInvalidateOldDeadline() {
-        plan.next(0, DIRECT, null, false)
-        assertNull(plan.next(46_000, HOTSPOT, null, false))
+    @Test fun manualSdkChangeAndPauseDoNotTriggerHandoff() {
+        plan.next(HOTSPOT, false, false, false)
+        assertNull(plan.next(DIRECT, true, true, false))
         plan.reset()
-        assertNull(plan.next(120_000, HOTSPOT, null, false))
+        assertNull(plan.next(DIRECT, true, true, false))
     }
 
     @Test fun hotspotShutdownOffersDirectWithoutWaitingForTimeout() {
-        assertNull(plan.next(0, HOTSPOT, true, false))
-        assertNull(plan.next(1000, HOTSPOT, null, false))
-        assertEquals(DIRECT, plan.next(2000, HOTSPOT, false, false))
+        assertNull(plan.next(HOTSPOT, true, false, false))
+        assertNull(plan.next(HOTSPOT, null, false, false))
+        assertEquals(DIRECT, plan.next(HOTSPOT, false, false, false))
+    }
+
+    @Test fun newlyJoinedKnownNetworkOffersHotspotOnce() {
+        assertNull(plan.next(DIRECT, false, false, false))
+        assertEquals(HOTSPOT, plan.next(DIRECT, false, true, false))
+        assertNull(plan.next(DIRECT, false, true, false))
     }
 }
