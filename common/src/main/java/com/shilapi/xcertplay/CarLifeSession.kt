@@ -201,10 +201,12 @@ internal object CarLifeSession {
 
     private fun changed(sdk: Any, event: String) {
         when (event) {
+            "onConnectionAttached" -> CarLifeTiming.mark("attached")
             "onConnectionDetached" -> {
                 val previous = established ?: return
                 established = null
                 arbiter.release(previous)
+                if (!suspended && !intentional) CarLifeTiming.begin(previous)
                 PioneerCarLife.detached(previous)
                 if (previous != CarLifeTransport.USB) CarLifeLauncher.watchWireless()
                 if (previous == CarLifeTransport.WIFI_DIRECT && !suspended && !intentional) {

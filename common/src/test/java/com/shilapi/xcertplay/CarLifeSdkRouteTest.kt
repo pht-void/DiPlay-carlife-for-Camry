@@ -9,6 +9,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [25])
 class CarLifeSdkRouteTest {
+    @Test fun profilesAreSeparateAndUsbCannotReplaceThem() {
+        val app = RuntimeEnvironment.getApplication()
+        CarLifeTiming.begin(CarLifeTransport.WIFI_DIRECT)
+        CarLifeTiming.handshake("phone-a")
+        CarLifeTiming.finish(app, CarLifeTransport.WIFI_DIRECT)
+        CarLifeTiming.begin(CarLifeTransport.WIFI_HOTSPOT, "phone-b")
+        CarLifeTiming.finish(app, CarLifeTransport.WIFI_HOTSPOT)
+        CarLifeTiming.begin(CarLifeTransport.USB)
+        CarLifeTiming.finish(app, CarLifeTransport.USB)
+        check(CarLifeTiming.previous(app, "phone-a") == LifeWireless.DIRECT)
+        check(CarLifeTiming.previous(app, "phone-b") == LifeWireless.HOTSPOT)
+    }
+
     class Receiver {
         var type = 5
         var stops = 0

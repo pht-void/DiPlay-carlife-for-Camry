@@ -21,12 +21,25 @@ class CarLifeWirelessPlanTest {
 
     @Test fun idleRoutesAlternateWithoutImmediateBounce() {
         assertNull(plan.next(0, DIRECT, false, false))
-        assertNull(plan.next(44_999, DIRECT, false, false))
-        assertEquals(HOTSPOT, plan.next(45_000, DIRECT, false, false))
-        assertNull(plan.next(46_000, HOTSPOT, true, false))
-        assertNull(plan.next(105_999, HOTSPOT, true, false))
-        assertEquals(DIRECT, plan.next(106_000, HOTSPOT, true, false))
-        assertNull(plan.next(107_000, DIRECT, true, false))
+        assertNull(plan.next(9_999, DIRECT, false, false))
+        assertEquals(HOTSPOT, plan.next(10_000, DIRECT, false, false))
+        assertNull(plan.next(11_000, HOTSPOT, true, false))
+        assertNull(plan.next(24_999, HOTSPOT, true, false))
+        assertEquals(DIRECT, plan.next(25_000, HOTSPOT, true, false))
+        assertNull(plan.next(26_000, DIRECT, true, false))
+    }
+
+    @Test fun managedVehicleHotspotGetsTimeToJoin() {
+        assertNull(plan.next(0, HOTSPOT, true, false, vehicleAp = true))
+        assertNull(plan.next(59_999, HOTSPOT, true, false, vehicleAp = true))
+        assertEquals(DIRECT, plan.next(60_000, HOTSPOT, true, false, vehicleAp = true))
+    }
+
+    @Test fun usbOrHandshakeResetsIdleWindow() {
+        plan.next(0, DIRECT, false, false)
+        assertNull(plan.next(11_000, DIRECT, false, true))
+        assertNull(plan.next(20_999, DIRECT, false, false))
+        assertEquals(HOTSPOT, plan.next(21_000, DIRECT, false, false))
     }
 
     @Test fun newApCanWakeIdleDirectButNeverInterruptsHandshake() {

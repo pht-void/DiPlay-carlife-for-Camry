@@ -6,6 +6,33 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CarLifeStartupTest {
+    @Test fun fastPeerRequiresStablePresenceAndOnlyInvitesOnce() {
+        val peer = CarLifeStartup.FastPeer()
+        assertEquals(DirectAction.WAIT, peer.action(2800, true, false, false))
+        assertEquals(DirectAction.WAIT, peer.action(3000, true, false, false))
+        assertEquals(DirectAction.INVITE, peer.action(3800, true, false, false))
+        assertEquals(DirectAction.WAIT, peer.action(6000, true, false, false))
+        assertEquals(DirectAction.INVITE, CarLifeStartup.directAction(22_500, true, false))
+    }
+
+    @Test fun phoneInitiatedNegotiationDisablesFastInvite() {
+        val peer = CarLifeStartup.FastPeer()
+        peer.action(0, true, false, false)
+        assertEquals(DirectAction.WAIT, peer.action(3000, true, true, false))
+        assertEquals(DirectAction.WAIT, peer.action(4000, true, false, false))
+    }
+
+    @Test fun knownPeerDiscoveryAndBluetoothRetriesAreBounded() {
+        val peer = CarLifeStartup.FastPeer()
+        assertEquals(DirectAction.WAIT, peer.action(3999, false, false, false))
+        assertEquals(DirectAction.REFRESH, peer.action(4000, false, false, false))
+        assertEquals(DirectAction.WAIT, peer.action(5000, false, false, true))
+        assertEquals(2500L, CarLifeStartup.retryDelay(1, true))
+        assertEquals(5000L, CarLifeStartup.retryDelay(1, false))
+        assertEquals(5000L, CarLifeStartup.retryDelay(3, true))
+        assertEquals(15000L, CarLifeStartup.retryDelay(6, true))
+    }
+
     @Test fun leaveTimeForPhoneInitiatedNegotiation() {
         assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_000, false, false))
         assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_499, true, false))

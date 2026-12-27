@@ -10,7 +10,8 @@ internal class CarLifeWirelessPlan {
         hotspotWasOn = null
     }
 
-    fun next(now: Long, active: LifeWireless, hotspotOn: Boolean?, busy: Boolean): LifeWireless? {
+    fun next(now: Long, active: LifeWireless, hotspotOn: Boolean?, busy: Boolean,
+        vehicleAp: Boolean = false): LifeWireless? {
         val changed = waiting != active
         if (changed || busy) {
             since = now
@@ -19,7 +20,11 @@ internal class CarLifeWirelessPlan {
         val apChanged = !changed && hotspotWasOn != null && hotspotOn != null && hotspotOn != hotspotWasOn
         if (hotspotOn != null) hotspotWasOn = hotspotOn
         if (busy || changed) return null
-        val timeout = if (active == LifeWireless.DIRECT) 45_000L else 60_000L
+        val timeout = when {
+            active == LifeWireless.DIRECT -> 10_000L
+            vehicleAp -> 60_000L
+            else -> 14_000L
+        }
         val newRoute = apChanged && (hotspotOn == true) == (active == LifeWireless.DIRECT)
         if (now - since < timeout && !newRoute) return null
         reset()

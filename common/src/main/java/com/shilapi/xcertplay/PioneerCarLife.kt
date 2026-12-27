@@ -15,6 +15,7 @@ internal object PioneerCarLife {
     private val worker by lazy { Executors.newSingleThreadExecutor { Thread(it, "carlife-vehicle-ap") } }
     @Volatile private var current: Attempt? = null
     fun preparing() = current?.preparing == true
+    fun managingHotspot() = current?.switching == true
 
     fun accepts(address: String): Boolean = current?.let {
         !it.switching && it.phone.equals(address, true)

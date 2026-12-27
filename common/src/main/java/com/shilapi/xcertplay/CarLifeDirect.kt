@@ -61,7 +61,7 @@ internal object CarLifeDirect {
                 if (paired.singleOrNull { it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.PHONE } != device) return false
             }
             window.count++
-            window.next = now + if (window.count >= 6) 15_000 else 5_000
+            window.next = now + CarLifeStartup.retryDelay(window.count, last == device.address)
             Log.i(TAG, "Paired phone retry " + window.count)
             true
         }.getOrDefault(false)
@@ -77,6 +77,7 @@ internal object CarLifeDirect {
             cancel()
             val attempt = Attempt(socket, channel, manager, ticket)
             current = attempt
+            CarLifeTiming.handshake(socket.remoteDevice.address)
             Log.i(TAG, "Bluetooth handshake, watching Wi-Fi Direct")
             attempt.startWatching()
         }
@@ -157,6 +158,9 @@ internal object CarLifeDirect {
     ) : Runnable {
         private val start = SystemClock.elapsedRealtime()
         private var invitedAddress: String? = null
+        private var fastPeer: CarLifeStartup.FastPeer? = null
+        private var fastInvite = false
+        private var fastRefresh = false
         private var inviteAt = 0L
         private var inviteMissingChecks = 0
         private var refreshed = false
@@ -182,6 +186,7 @@ internal object CarLifeDirect {
                     val filter = IntentFilter(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
                     ContextCompat.registerReceiver(app, peerChanges, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
                     listening = true
+                    fastPeer = CarLifeStartup.FastPeer()
                     main.postDelayed(endFastWindow, 15_000L)
                 }
             }.onFailure { Log.w(TAG, "Peer events unavailable", it) }
@@ -202,9 +207,10 @@ internal object CarLifeDirect {
         }
         private val elapsed get() = SystemClock.elapsedRealtime() - start
 
-        fun requestedRadio() = !formed && (refreshed || invitedAddress != null)
+        fun requestedRadio() = !formed && (fastRefresh || refreshed || invitedAddress != null)
 
-        fun negotiating() = active() || (formed && elapsed < 75_000L)
+        fun negotiating() = active() || (formed && elapsed < 75_000L) ||
+            (invitedAddress != null && elapsed - inviteAt < 15_000L)
 
         private val handoff = CarLifeHandoff()
 
@@ -244,7 +250,7 @@ internal object CarLifeDirect {
 
         override fun run() {
             if (!active()) return stopWatching()
-            main.postDelayed(this, 2_500L)
+            main.postDelayed(this, if (fastPeer != null && elapsed < 6_000L) 1_000L else 2_500L)
             query(fresh = false)
         }
 
@@ -256,6 +262,7 @@ internal object CarLifeDirect {
                     if (info == null) stopListening()
                     if (info?.groupFormed == true) {
                         formed = true
+                        CarLifeTiming.mark("p2p_group")
                         stopWatching()
                         Log.i(TAG, "Group formed, owner=" + info.isGroupOwner)
                     } else {
@@ -275,7 +282,9 @@ internal object CarLifeDirect {
             Log.i(TAG, "peers=" + peers.size + " states=" + peers.map { it.status } +
                 " known=" + (known != null) + " match=" + (peer != null))
             val busy = peers.any { it.status == WifiP2pDevice.INVITED || it.status == WifiP2pDevice.CONNECTED }
-            if (invitedAddress != null && fresh) {
+            val fast = fastPeer?.action(elapsed, peer?.status == WifiP2pDevice.AVAILABLE && peers.size == 1,
+                busy || peers.size > 1, fastRefresh || refreshed) ?: CarLifeStartup.DirectAction.WAIT
+            if (invitedAddress != null && (fresh || fastInvite)) {
                 if (busy || elapsed < inviteAt + 8_000L) {
                     inviteMissingChecks = 0
                 } else if (++inviteMissingChecks >= 2) {
@@ -286,10 +295,13 @@ internal object CarLifeDirect {
             }
             if (invitedAddress != null) return
             if (busy) return stopListening()
-            val action = CarLifeStartup.directAction(elapsed, peer != null, refreshed)
+            val action = if (fast != CarLifeStartup.DirectAction.WAIT) fast
+                else CarLifeStartup.directAction(elapsed, peer != null, refreshed)
             if (action == CarLifeStartup.DirectAction.INVITE && peer?.status == WifiP2pDevice.AVAILABLE &&
                 remote.bondState == BluetoothDevice.BOND_BONDED && validAddress(peer.deviceAddress)) {
                 invitedAddress = peer.deviceAddress
+                fastInvite = fast == CarLifeStartup.DirectAction.INVITE
+                CarLifeTiming.mark(if (fastInvite) "known_peer_invite" else "legacy_invite")
                 inviteAt = elapsed
                 inviteMissingChecks = 0
                 val config = WifiP2pConfig().apply {
@@ -298,7 +310,7 @@ internal object CarLifeDirect {
                 }
                 manager.connect(channel, config, listener("Invite"))
             } else if (action == CarLifeStartup.DirectAction.REFRESH) {
-                refreshed = true
+                if (fast == CarLifeStartup.DirectAction.REFRESH) fastRefresh = true else refreshed = true
                 manager.discoverPeers(channel, listener("Refresh"))
             }
         }
@@ -309,6 +321,7 @@ internal object CarLifeDirect {
                 Log.i(TAG, "$operation accepted")
             }
             override fun onFailure(reason: Int) {
+                if (operation == "Invite" && fastInvite) invitedAddress = null
                 Log.w(TAG, "$operation failed code=$reason")
             }
         }

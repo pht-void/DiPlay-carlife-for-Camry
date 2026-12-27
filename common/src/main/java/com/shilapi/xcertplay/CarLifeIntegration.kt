@@ -105,10 +105,16 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     private val wirelessPlan = CarLifeWirelessPlan()
     private val checkWireless = Runnable { checkWaitingRoute() }
     private var listening = false
+    private const val AP_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
     private val directGroup = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (!listening || isInitialStickyBroadcast || PioneerCarLife.preparing() ||
-                CarLifeSession.waitingWireless() != LifeWireless.HOTSPOT) return
+            if (!listening || isInitialStickyBroadcast || PioneerCarLife.preparing()) return
+            if (intent.action == AP_CHANGED) {
+                main.removeCallbacks(checkWireless)
+                main.postDelayed(checkWireless, 200L)
+                return
+            }
+            if (CarLifeSession.waitingWireless() != LifeWireless.HOTSPOT) return
             val group = IntentCompat.getParcelableExtra(intent, WifiP2pManager.EXTRA_WIFI_P2P_GROUP,
                 WifiP2pGroup::class.java) ?: return
             if (CarLifeDirect.knownGroup(group)) handoff(LifeWireless.DIRECT)
@@ -126,7 +132,10 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
 
     fun established(transport: CarLifeTransport) {
         stopWatching()
-        if (::app.isInitialized) ProjectionMode.remember(app, transport)
+        if (::app.isInitialized) {
+            ProjectionMode.remember(app, transport)
+            CarLifeTiming.finish(app, transport)
+        }
     }
 
     fun watchWireless() {
@@ -135,10 +144,11 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             ProjectionMode.wireless(app) == LifeWireless.SMART) {
             runCatching {
                 ContextCompat.registerReceiver(app, directGroup,
-                    IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
+                    IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION).apply { addAction(AP_CHANGED) },
+                    ContextCompat.RECEIVER_NOT_EXPORTED)
                 listening = true
             }.onFailure { Log.w("CarLifeRuntime", "P2P group events unavailable", it) }
-            main.postDelayed(checkWireless, 1500L)
+            main.postDelayed(checkWireless, 400L)
         }
     }
 
@@ -153,10 +163,11 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         } else {
             val busy = CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(app) != false ||
                 CarLifeDirect.releasingRadio() || active == LifeWireless.DIRECT && CarLifeDirect.negotiating()
-            wirelessPlan.next(SystemClock.elapsedRealtime(), active, CarHotspotStatus.isEnabled(app), busy)
+            wirelessPlan.next(SystemClock.elapsedRealtime(), active, CarHotspotStatus.isEnabled(app), busy,
+                vehicleAp = PioneerCarLife.managingHotspot())
         }
         if (next == null || next == LifeWireless.DIRECT && !supportsDirect(app)) {
-            main.postDelayed(checkWireless, 2000L)
+            main.postDelayed(checkWireless, 1000L)
             return
         }
         handoff(next)
@@ -176,6 +187,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             return
         }
         WirelessPhoneRouter.record("Idle wireless handoff to $next")
+        CarLifeTiming.mark("handoff_to_$next")
         releaseThen(failed = { WirelessPhoneRouter.record("Wireless release not confirmed") }) {
             if (CarLifeUsbRouter.startupRoute(app) == CarLifeUsbMatcher.Result.CARLIFE) return@releaseThen
             if (foreground && ProjectionMode.read(app) == ProjectionMode.CARLIFE) {
@@ -284,7 +296,6 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
 
     private fun routeWireless(app: Context, choice: LifeWireless, automatic: Boolean) {
         val selected = ProjectionMode.wireless(app)
-        val last = ProjectionMode.lastWireless(app)
         val hotspotOn = CarHotspotStatus.isEnabled(app) == true
         val pioneer = com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() &&
             com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesModel() &&
@@ -292,6 +303,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
                 com.shilapi.xcertplay.orchestration.WirelessHotspotMode.PIONEER_VEHICLE
         val supportsDirect = supportsDirect(app)
         if (choice == LifeWireless.DIRECT || !pioneer || hotspotOn) {
+            val last = if (choice == LifeWireless.SMART) CarLifeTiming.previous(app) else null
             val hotspot = CarLifeWirelessPlan.first(choice, last, hotspotOn, supportsDirect) == LifeWireless.HOTSPOT
             open(app, direct = !hotspot, hotspot = hotspot, automatic = automatic)
             return
@@ -301,6 +313,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             val phone = runCatching { WirelessPhoneRouter.connectedNow(app).singleOrNull() }
                 .getOrNull()?.takeIf { it.hint == PhoneProfiles.Hint.ANDROID_NAME }
             val direct = supportsDirect && (phone == null || runCatching { WirelessPhoneRouter.directAvailable(app, phone) }.getOrDefault(false))
+            val last = CarLifeTiming.previous(app, phone?.address)
             val hotspot = CarLifeWirelessPlan.first(choice, last, hotspotOn, direct) == LifeWireless.HOTSPOT
             main.post {
                 if (token == launchGeneration && ProjectionMode.wireless(app) == selected && !CarLifeSession.connected()) {
@@ -403,6 +416,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             return
         }
         if (launching || !CarLifeSession.claim(requestedTransport)) return
+        CarLifeTiming.begin(requestedTransport, pioneerPhone)
         launching = true
         val ticket = ++launchGeneration
         val app = context.applicationContext
