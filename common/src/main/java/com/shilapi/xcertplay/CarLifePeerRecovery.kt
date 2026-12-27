@@ -99,7 +99,7 @@ internal object CarLifePeerRecovery {
                                 !matches(group.isGroupOwner, saved.address, group.clientList.map { it.deviceAddress })) {
                                 main.postDelayed(this, 1500L)
                             } else {
-                                resume(sdk, saved, network, this) { active() && !handshaking(sdk) }
+                                resume(sdk, saved, network, this, ::active)
                             }
                         }.onFailure { Log.w(TAG, "Cannot check direct peer", it) }
                     }
@@ -138,7 +138,7 @@ internal object CarLifePeerRecovery {
                 connecting.set(false)
                 val attached = runCatching {
                     val candidate = result.getOrThrow()
-                    if (!active() || group.direct() !== old) return@runCatching false
+                    if (!active() || group.direct() !== old || handshaking(sdk)) return@runCatching false
                     val attach = candidate.javaClass.getMethod("onConnectionAttached")
                     @Suppress("UNCHECKED_CAST")
                     val transports = group.field("transports") as MutableList<Any>
