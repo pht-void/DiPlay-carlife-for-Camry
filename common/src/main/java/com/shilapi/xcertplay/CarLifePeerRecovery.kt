@@ -24,7 +24,6 @@ internal object CarLifePeerRecovery {
     private var peer: Peer? = null
 
     private data class Peer(
-        val app: Context,
         val manager: WifiP2pManager,
         val channel: WifiP2pManager.Channel,
         val address: String,
@@ -44,20 +43,28 @@ internal object CarLifePeerRecovery {
         return transport
     }
 
-    fun remember(sdk: Any, app: Context, manager: WifiP2pManager, channel: WifiP2pManager.Channel) {
+    fun forget() {
+        cancel()
         peer = null
+    }
+
+    fun remember(sdk: Any, manager: WifiP2pManager, channel: WifiP2pManager.Channel) {
+        forget()
         runCatching {
-            val connector = sdk.field("transport").direct().call("getMWirelessConnector")
+            val groupTransport = sdk.field("transport")
+            val transport = groupTransport.direct()
+            val connector = transport.call("getMWirelessConnector")
             val command = (connector.field("communicators") as Map<*, *>)[1]!!
             val socket = command.field("socket") as Socket
             val local = socket.localAddress as Inet4Address
             val remote = socket.inetAddress as Inet4Address
             if (!remote.isSiteLocalAddress || !local.isSiteLocalAddress) return
             manager.requestGroupInfo(channel) { group ->
-                if (!socket.isClosed && group?.isGroupOwner == true) {
+                if (!socket.isClosed && group?.isGroupOwner == true && CarLifeSession.connected() &&
+                    runCatching { groupTransport.direct() === transport }.getOrDefault(false)) {
                     val address = group.clientList.singleOrNull()?.deviceAddress ?: return@requestGroupInfo
                     if (!CarLifeDirect.validAddress(address)) return@requestGroupInfo
-                    peer = Peer(app, manager, channel, address, local, remote)
+                    peer = Peer(manager, channel, address, local, remote)
                     Log.i(TAG, "Confirmed direct endpoint")
                 }
             }
@@ -131,7 +138,7 @@ internal object CarLifePeerRecovery {
                     @Suppress("UNCHECKED_CAST")
                     val transports = group.field("transports") as MutableList<Any>
                     group.javaClass.getMethod("stopConnect").invoke(group)
-                    retire(sdk, saved.app, old)
+                    retire(sdk, old)
                     if (!active() || transports.isNotEmpty()) return@runCatching false
                     transports.add(candidate)
                     attach.invoke(candidate)
@@ -145,15 +152,21 @@ internal object CarLifePeerRecovery {
         }
     }
 
-    private fun retire(sdk: Any, app: Context, old: Any) {
+    private fun retire(sdk: Any, old: Any) {
         runCatching {
             val setup = old.call("getMInstantConnectionSetup")
             val discover = setup.call("getBluetoothDeviceDiscover")
-            val handler = sdk.javaClass.getMethod("getHandler").invoke(sdk) as Handler
+            val handler = sdk.javaClass.getMethod("main").invoke(sdk) as Handler
             handler.removeCallbacks(discover.field("discoverRunnable") as Runnable)
+            val app = sdk.javaClass.getMethod("getApplicationContext").invoke(sdk) as Context
             for (receiver in listOf(discover, setup.field("wifiDirectManager"))) {
-                runCatching { app.unregisterReceiver(receiver as BroadcastReceiver) }
+                try {
+                    app.unregisterReceiver(receiver as BroadcastReceiver)
+                } catch (_: IllegalArgumentException) {
+                    Log.d(TAG, "Direct receiver already released")
+                }
             }
+            Log.i(TAG, "Retired direct discovery")
         }.onFailure { Log.w(TAG, "Direct receiver cleanup unavailable", it) }
     }
 }

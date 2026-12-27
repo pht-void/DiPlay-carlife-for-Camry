@@ -81,6 +81,7 @@ internal object CarLifeSession {
     }
 
     @JvmStatic fun manualDisconnect() {
+        CarLifePeerRecovery.forget()
         endTransition()
         intentional = true
         PioneerCarLife.stop()
@@ -89,13 +90,15 @@ internal object CarLifeSession {
         arbiter.release()
     }
 
-    fun activate() {
+    fun activate(transport: CarLifeTransport? = null) {
+        if (transport != CarLifeTransport.WIFI_DIRECT) CarLifePeerRecovery.forget()
         cancel()
         intentional = false
         suspended = false
     }
 
     fun releaseForCarPlay(): Boolean {
+        CarLifePeerRecovery.forget()
         established = null
         arbiter.release()
         if (suspended && stopped) return true
@@ -273,7 +276,7 @@ internal object CarLifeSession {
                     return
                 }
                 if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established(sdk)
-                activate()
+                activate(transport)
                 PioneerCarLife.connected(transport)
                 if (transport == CarLifeTransport.WIFI_HOTSPOT) verifyHotspotForeground(sdk)
                 if (transport == established) return

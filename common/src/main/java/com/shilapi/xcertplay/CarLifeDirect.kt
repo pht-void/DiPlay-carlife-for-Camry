@@ -131,7 +131,7 @@ internal object CarLifeDirect {
 
     fun established(sdk: Any) {
         val attempt = current ?: return
-        CarLifePeerRecovery.remember(sdk, app, attempt.manager, attempt.channel)
+        CarLifePeerRecovery.remember(sdk, attempt.manager, attempt.channel)
         runCatching {
             val remote = attempt.socket.remoteDevice
             if (remote.bondState != BluetoothDevice.BOND_BONDED) return
