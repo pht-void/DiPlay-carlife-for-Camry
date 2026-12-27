@@ -13,6 +13,16 @@ Additional tests are appropriate when explicitly requested or necessary for the
 specific change. This policy takes precedence over mandatory test or screenshot
 requirements elsewhere in this file; the implementation conventions still apply.
 
+## Automatic Chinese Git commits
+
+After each user-requested change to tracked source, tests, configuration, or
+documentation, run the focused checks and immediately create a local Git commit
+with a Chinese Conventional Commit subject. Do not wait for another request to
+commit, and do not push. Stage only the files belonging to that completed change.
+Keep generated APKs, signing files, private credentials, and other local build
+inputs out of commits. If validation is blocked, commit the finished tracked
+change with the blocking reason documented in the commit body and report it.
+
 The full CI command from `.github/workflows/android.yml` remains available when needed:
 
 ```sh
