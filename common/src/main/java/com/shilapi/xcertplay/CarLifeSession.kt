@@ -167,7 +167,7 @@ internal object CarLifeSession {
         fun eligible() = ticket == usbTicket() && observed === sdk && arbiter.current() == null &&
             waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
         fun busy() = CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio()
-        CarLifePeerRecovery.schedule(sdk) { eligible() && !busy() }
+        CarLifePeerRecovery.schedule(sdk) { eligible() && !CarLifeDirect.releasingRadio() }
         directRecovery.arm(
             eligible = ::eligible,
             negotiating = { busy() || CarLifePeerRecovery.waiting() },

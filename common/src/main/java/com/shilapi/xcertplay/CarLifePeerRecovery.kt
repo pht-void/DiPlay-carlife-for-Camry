@@ -76,7 +76,7 @@ internal object CarLifePeerRecovery {
         pending = null
     }
 
-    fun waiting() = pending != null && SystemClock.elapsedRealtime() < deadline
+    fun waiting() = pending != null && SystemClock.elapsedRealtime() < deadline - 28_000L
 
     internal fun matches(owner: Boolean, saved: String, clients: List<String>): Boolean =
         owner && CarLifeDirect.validAddress(saved) && saved.equals(clients.singleOrNull(), true)
@@ -84,9 +84,9 @@ internal object CarLifePeerRecovery {
     fun schedule(sdk: Any, eligible: () -> Boolean) {
         cancel()
         val saved = peer ?: return
-        deadline = SystemClock.elapsedRealtime() + 30_000L
+        deadline = SystemClock.elapsedRealtime() + 58_000L
         val task = object : Runnable {
-            fun active() = pending === this && waiting() && saved === peer && eligible()
+            fun active() = pending === this && SystemClock.elapsedRealtime() < deadline && saved === peer && eligible()
             override fun run() {
                 if (pending !== this) return
                 if (!active()) return cancel()
@@ -95,11 +95,11 @@ internal object CarLifePeerRecovery {
                         if (!active()) return@requestGroupInfo
                         runCatching {
                             val network = group?.getInterface()
-                            if (network == null || !CarLifeDirect.knownGroup(group) ||
+                            if (network == null || !CarLifeDirect.knownGroup(group) || handshaking(sdk) ||
                                 !matches(group.isGroupOwner, saved.address, group.clientList.map { it.deviceAddress })) {
                                 main.postDelayed(this, 1500L)
                             } else {
-                                resume(sdk, saved, network, this, ::active)
+                                resume(sdk, saved, network, this) { active() && !handshaking(sdk) }
                             }
                         }.onFailure { Log.w(TAG, "Cannot check direct peer", it) }
                     }
@@ -109,6 +109,11 @@ internal object CarLifePeerRecovery {
         pending = task
         main.postDelayed(task, 6500L)
     }
+
+    private fun handshaking(sdk: Any): Boolean = runCatching {
+        val setup = sdk.field("transport").direct().call("getMInstantConnectionSetup")
+        (setup.field("isProcessing") as AtomicBoolean).get()
+    }.getOrDefault(true)
 
     private fun resume(sdk: Any, saved: Peer, network: String, task: Runnable, active: () -> Boolean) {
         val group = sdk.field("transport")
