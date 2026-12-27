@@ -164,12 +164,16 @@ internal object CarLifeSession {
 
     private fun watchDirectReconnect(sdk: Any) {
         val ticket = usbTicket() ?: return
-        fun eligible() = ticket == usbTicket() && observed === sdk && arbiter.current() == null &&
+        val started = SystemClock.elapsedRealtime()
+        fun eligible(owner: Long) = owner == usbTicket() && observed === sdk && arbiter.current() == null &&
             waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
         fun busy() = CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio()
-        CarLifePeerRecovery.schedule(sdk) { eligible() && !CarLifeDirect.releasingRadio() }
+        fun watchPeer(owner: Long) = CarLifePeerRecovery.schedule(sdk, started) {
+            eligible(owner) && !CarLifeDirect.releasingRadio()
+        }
+        watchPeer(ticket)
         directRecovery.arm(
-            eligible = ::eligible,
+            eligible = { eligible(ticket) },
             negotiating = { busy() || CarLifePeerRecovery.waiting() },
         ) {
             CarLifeTiming.mark("rebuild_direct")
@@ -177,8 +181,10 @@ internal object CarLifeSession {
             protectTransition()
             reconnectUntil = SystemClock.elapsedRealtime() + 45_000L
             CarLifeDirect.disconnected()
+            val rebuilt = usbTicket() ?: return@arm
             runCatching {
                 sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 9)
+                if (eligible(rebuilt)) watchPeer(rebuilt)
             }.onFailure { Log.w("CarLifeSession", "Direct transport rebuild failed", it) }
         }
     }

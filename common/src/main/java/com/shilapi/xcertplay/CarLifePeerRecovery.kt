@@ -20,7 +20,7 @@ internal object CarLifePeerRecovery {
     private val main = Handler(Looper.getMainLooper())
     private val connecting = AtomicBoolean()
     @Volatile private var pending: Runnable? = null
-    private var deadline = 0L
+    private var rebuildAt = 0L
     private var peer: Peer? = null
 
     private data class Peer(
@@ -76,15 +76,18 @@ internal object CarLifePeerRecovery {
         pending = null
     }
 
-    fun waiting() = pending != null && SystemClock.elapsedRealtime() < deadline - 28_000L
+    fun waiting() = pending != null && SystemClock.elapsedRealtime() < rebuildAt
 
     internal fun matches(owner: Boolean, saved: String, clients: List<String>): Boolean =
         owner && CarLifeDirect.validAddress(saved) && saved.equals(clients.singleOrNull(), true)
 
-    fun schedule(sdk: Any, eligible: () -> Boolean) {
+    fun schedule(sdk: Any, started: Long, eligible: () -> Boolean) {
         cancel()
         val saved = peer ?: return
-        deadline = SystemClock.elapsedRealtime() + 58_000L
+        val deadline = started + 58_000L
+        val now = SystemClock.elapsedRealtime()
+        if (now >= deadline) return
+        rebuildAt = started + 30_000L
         val task = object : Runnable {
             fun active() = pending === this && SystemClock.elapsedRealtime() < deadline && saved === peer && eligible()
             override fun run() {
@@ -107,7 +110,7 @@ internal object CarLifePeerRecovery {
             }
         }
         pending = task
-        main.postDelayed(task, 6500L)
+        main.postDelayed(task, (started + 6500L - now).coerceAtLeast(1500L))
     }
 
     private fun handshaking(sdk: Any): Boolean = runCatching {
