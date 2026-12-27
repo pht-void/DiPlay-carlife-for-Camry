@@ -144,16 +144,23 @@ internal object CarLifeSession {
         }
     }
 
-    fun directIdle(): Boolean {
-        val sdk = observed ?: return false
-        if (established != null || suspended || intentional) return false
+    private fun confirmed(sdk: Any, type: Int) = runCatching {
+        sdk.javaClass.getMethod("getFeature", String::class.java, Int::class.javaPrimitiveType)
+            .invoke(sdk, "CONNECT_TYPE", 0) == type
+    }.getOrDefault(false)
+
+    fun waitingWireless(): LifeWireless? {
+        val sdk = observed ?: return null
+        if (established != null || suspended || intentional || !idle()) return null
         return runCatching {
-            sdk.javaClass.getMethod("getConnectionType").invoke(sdk) == 9 &&
-                sdk.javaClass.getMethod("getFeature", String::class.java, Int::class.javaPrimitiveType)
-                    .invoke(sdk, "CONNECT_TYPE", 0) == 9 &&
-                sdk.javaClass.getMethod("isAttached").invoke(sdk) == false &&
-                sdk.javaClass.getMethod("isConnected").invoke(sdk) == false
-        }.getOrDefault(false)
+            val type = sdk.javaClass.getMethod("getConnectionType").invoke(sdk) as Int
+            if (!confirmed(sdk, type)) return null
+            when (type) {
+                9 -> LifeWireless.DIRECT
+                5 -> LifeWireless.HOTSPOT
+                else -> null
+            }
+        }.getOrNull()
     }
 
     fun observe(sdk: Any) {
@@ -199,6 +206,7 @@ internal object CarLifeSession {
                 established = null
                 arbiter.release(previous)
                 PioneerCarLife.detached(previous)
+                if (previous != CarLifeTransport.USB) CarLifeLauncher.watchWireless()
                 if (previous == CarLifeTransport.WIFI_DIRECT && !suspended && !intentional) {
                     reconnectUntil = SystemClock.elapsedRealtime() + 60_000
                     CarLifeDirect.disconnected()
@@ -209,15 +217,16 @@ internal object CarLifeSession {
             "onConnectionAuthenFailed", "onConnectionVersionNotSupprt" -> manualDisconnect()
             "onConnectionEstablished", "onConnectionReattached" -> {
                 if (suspended || intentional) return
-                val transport = when (runCatching { sdk.javaClass.getMethod("getConnectionType").invoke(sdk) }.getOrNull()) {
+                val type = runCatching { sdk.javaClass.getMethod("getConnectionType").invoke(sdk) as Int }.getOrNull() ?: return
+                val transport = when (type) {
                     2 -> CarLifeTransport.USB
                     5 -> CarLifeTransport.WIFI_HOTSPOT
                     9 -> CarLifeTransport.WIFI_DIRECT
                     else -> return
                 }
-                if (!arbiter.claim(transport)) {
+                if (!arbiter.acceptSdkRoute(transport, established != null, confirmed(sdk, type))) {
                     Log.w("CarLifeSession", "Ignoring competing transport " + transport + " owner=" + arbiter.current())
-                    runCatching { sdk.javaClass.getMethod("stopConnect").invoke(sdk) }
+                    if (established == null) runCatching { sdk.javaClass.getMethod("stopConnect").invoke(sdk) }
                     return
                 }
                 if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established()
@@ -226,6 +235,7 @@ internal object CarLifeSession {
                 if (transport == CarLifeTransport.WIFI_HOTSPOT) verifyHotspotForeground(sdk)
                 if (transport == established) return
                 established = transport
+                CarLifeLauncher.established(transport)
                 if (transport == CarLifeTransport.WIFI_DIRECT || transport == CarLifeTransport.WIFI_HOTSPOT) {
                     Log.i("CarLifeDirect", "Wireless projection established foreground=" + CarLifeLauncher.inForeground())
                     CarLifeLauncher.showProjection()

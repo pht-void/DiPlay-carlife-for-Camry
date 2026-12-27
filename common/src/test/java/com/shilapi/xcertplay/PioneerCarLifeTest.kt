@@ -18,18 +18,18 @@ class PioneerCarLifeTest {
     }
 
     @Test fun connectionWinsEvenIfCallbackIsQueuedAtDeadline() {
-        assertEquals(Deadline.KEEP, PioneerCarLife.deadline(true, true, true, true))
-        assertEquals(Deadline.KEEP, PioneerCarLife.deadline(true, false, false, false))
+        assertEquals(Deadline.KEEP, PioneerCarLife.deadline(true, true, true))
+        assertEquals(Deadline.KEEP, PioneerCarLife.deadline(true, false, false))
     }
 
-    @Test fun unfinishedHandshakeGetsOnlyOneExtension() {
-        assertEquals(Deadline.GRACE, PioneerCarLife.deadline(false, true, false, true))
-        assertEquals(Deadline.RELEASE, PioneerCarLife.deadline(false, true, true, true))
+    @Test fun unfinishedHandshakeKeepsItsTransport() {
+        assertEquals(Deadline.GRACE, PioneerCarLife.deadline(false, true, true))
+        assertEquals(Deadline.GRACE, PioneerCarLife.deadline(false, true, false))
     }
 
-    @Test fun directTimeoutRechecksBluetoothButHotspotTimeoutDoesNotLoop() {
-        assertEquals(Deadline.CHECK_PHONE, PioneerCarLife.deadline(false, false, false, false))
-        assertEquals(Deadline.RELEASE, PioneerCarLife.deadline(false, false, false, true))
+    @Test fun initialHotspotChecksPhoneAndIdleTimeoutReleases() {
+        assertEquals(Deadline.CHECK_PHONE, PioneerCarLife.deadline(false, false, false))
+        assertEquals(Deadline.RELEASE, PioneerCarLife.deadline(false, false, true))
     }
 
     private val target = Phone("Xiaomi", "AA:BB:CC:DD:EE:FF", true, false)
@@ -47,18 +47,18 @@ class PioneerCarLifeTest {
         assertFalse(PioneerCarLife.matchesTarget(target.address, listOf(target.copy(name = "iPhone"))))
     }
 
-    @Test fun lateDirectInitializationIsAllowedButManualModeChangeStopsFallback() {
-        assertTrue(PioneerCarLife.canSwitch(2, 9, true, 1, 1))
-        assertTrue(PioneerCarLife.canSwitch(9, 9, true, 1, 1))
-        assertFalse(PioneerCarLife.canSwitch(9, 2, true, 1, 1))
-        assertFalse(PioneerCarLife.canSwitch(9, 5, true, 1, 1))
-        assertFalse(PioneerCarLife.canSwitch(-1, -1, true, 1, 1))
+    @Test fun changedSdkModeStopsPendingHotspotSetup() {
+        assertFalse(PioneerCarLife.canSwitch(2, 9, 1, 1))
+        assertTrue(PioneerCarLife.canSwitch(9, 9, 1, 1))
+        assertFalse(PioneerCarLife.canSwitch(9, 2, 1, 1))
+        assertFalse(PioneerCarLife.canSwitch(9, 5, 1, 1))
+        assertFalse(PioneerCarLife.canSwitch(-1, -1, 1, 1))
     }
 
     @Test fun connectionOrCancellationInvalidatesPendingTimeout() {
-        assertFalse(PioneerCarLife.canSwitch(9, 9, true, 1, 2))
-        assertFalse(PioneerCarLife.canSwitch(9, 9, true, 1, null))
-        assertFalse(PioneerCarLife.canSwitch(9, 9, true, null, null))
+        assertFalse(PioneerCarLife.canSwitch(9, 9, 1, 2))
+        assertFalse(PioneerCarLife.canSwitch(9, 9, 1, null))
+        assertFalse(PioneerCarLife.canSwitch(9, 9, null, null))
     }
 
     @Test fun manualHotspotDoesNotDependOnAutomaticConnectSettings() {

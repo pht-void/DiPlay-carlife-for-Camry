@@ -5,6 +5,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CarLifeConnectionArbiterTest {
+    @Test fun sdkHotspotSelectionReplacesOnlyAnUnconnectedWirelessReservation() {
+        val arbiter = CarLifeConnectionArbiter()
+        val direct = CarLifeTransport.WIFI_DIRECT
+        val hotspot = CarLifeTransport.WIFI_HOTSPOT
+        assertTrue(arbiter.claim(direct))
+        assertFalse(arbiter.acceptSdkRoute(hotspot, locked = true, confirmed = true))
+        assertFalse(arbiter.acceptSdkRoute(hotspot, locked = false, confirmed = false))
+        assertTrue(arbiter.acceptSdkRoute(hotspot, locked = false, confirmed = true))
+        assertTrue(arbiter.acceptSdkRoute(direct, locked = false, confirmed = true))
+        arbiter.release()
+        assertTrue(arbiter.claim(CarLifeTransport.USB))
+        assertFalse(arbiter.acceptSdkRoute(hotspot, locked = false, confirmed = true))
+    }
+
     @Test fun establishedWirelessBlocksUsbUntilReleased() {
         val arbiter = CarLifeConnectionArbiter()
         assertTrue(arbiter.claim(CarLifeTransport.WIFI_DIRECT))

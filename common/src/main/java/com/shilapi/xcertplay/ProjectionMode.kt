@@ -27,7 +27,21 @@ internal enum class ProjectionMode {
 
         fun wireless(context: Context): LifeWireless {
             val saved = prefs(context).getString("wireless", null)
-            return LifeWireless.entries.firstOrNull { it.name == saved } ?: LifeWireless.DIRECT
+            return LifeWireless.entries.firstOrNull { it.name == saved } ?: LifeWireless.SMART
+        }
+
+        fun lastWireless(context: Context): LifeWireless? {
+            val saved = prefs(context).getString("last_wireless", null)
+            return LifeWireless.entries.firstOrNull { it != LifeWireless.SMART && it.name == saved }
+        }
+
+        fun remember(context: Context, transport: CarLifeTransport) {
+            val mode = when (transport) {
+                CarLifeTransport.WIFI_DIRECT -> LifeWireless.DIRECT
+                CarLifeTransport.WIFI_HOTSPOT -> LifeWireless.HOTSPOT
+                CarLifeTransport.USB -> return
+            }
+            prefs(context).edit().putString("last_wireless", mode.name).apply()
         }
 
         fun saveWireless(context: Context, mode: LifeWireless) {

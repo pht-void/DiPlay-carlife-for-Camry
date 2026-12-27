@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
+import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Handler
 import android.os.Looper
@@ -91,6 +92,15 @@ internal object CarLifeDirect {
     }
 
     fun releasingRadio() = releasing != null
+
+    fun negotiating() = current?.negotiating() == true
+
+    fun knownGroup(group: WifiP2pGroup): Boolean {
+        val last = prefs.getString("lastPhone", null) ?: return false
+        val known = prefs.getString(last, null) ?: return false
+        val peer = if (group.isGroupOwner) group.clientList.singleOrNull() else group.owner
+        return validAddress(known) && known.equals(peer?.deviceAddress, ignoreCase = true)
+    }
 
     fun releasePending(sdk: Any): Boolean {
         val attempt = current ?: return false
@@ -193,6 +203,8 @@ internal object CarLifeDirect {
         private val elapsed get() = SystemClock.elapsedRealtime() - start
 
         fun requestedRadio() = !formed && (refreshed || invitedAddress != null)
+
+        fun negotiating() = active() || (formed && elapsed < 75_000L)
 
         private val handoff = CarLifeHandoff()
 

@@ -15,6 +15,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [25], qualifiers = "zh-rCN-w800dp-h432dp-land-mdpi")
 class CarLifeModeSwitchTest {
+    @Test fun usbDoesNotReplaceWirelessHistoryOrOverrideManualChoice() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        check(ProjectionMode.wireless(context) == LifeWireless.SMART)
+        ProjectionMode.remember(context, CarLifeTransport.WIFI_HOTSPOT)
+        ProjectionMode.remember(context, CarLifeTransport.USB)
+        check(ProjectionMode.lastWireless(context) == LifeWireless.HOTSPOT)
+        ProjectionMode.saveWireless(context, LifeWireless.HOTSPOT)
+        ProjectionMode.remember(context, CarLifeTransport.WIFI_DIRECT)
+        check(ProjectionMode.lastWireless(context) == LifeWireless.DIRECT)
+        check(ProjectionMode.wireless(context) == LifeWireless.HOTSPOT)
+    }
+
     @Test fun waitingButtonIsUniqueAndRequestIsOneShot() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val content = activity.findViewById<ViewGroup>(android.R.id.content)

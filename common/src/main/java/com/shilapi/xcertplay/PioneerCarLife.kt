@@ -14,6 +14,7 @@ internal object PioneerCarLife {
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val worker by lazy { Executors.newSingleThreadExecutor { Thread(it, "carlife-vehicle-ap") } }
     @Volatile private var current: Attempt? = null
+    fun preparing() = current?.preparing == true
 
     fun accepts(address: String): Boolean = current?.let {
         !it.switching && it.phone.equals(address, true)
@@ -23,9 +24,9 @@ internal object PioneerCarLife {
         stop()
         if (!PioneerUsbPolicy.matchesModel() || !PioneerVehicleWireless.supported() ||
             !CarLifeDirect.validAddress(phone) || CarLifeSession.usbTicket() == null) return
-        val attempt = Attempt(app, phone, sdk, automatic)
+        val attempt = Attempt(app, phone, sdk, automatic, preparing = !direct)
         current = attempt
-        attempt.arm(if (direct) 45_000L else 0L, direct)
+        if (!direct) attempt.arm(0L)
     }
 
     fun afterRelease(complete: () -> Unit) {
@@ -43,30 +44,28 @@ internal object PioneerCarLife {
     fun connected(transport: CarLifeTransport) {
         val attempt = current ?: return
         main.removeCallbacks(attempt)
+        attempt.preparing = false
         if (transport == CarLifeTransport.USB ||
             (transport == CarLifeTransport.WIFI_DIRECT && attempt.switching)) stop()
     }
 
     fun detached(transport: CarLifeTransport) {
-        val direct = transport == CarLifeTransport.WIFI_DIRECT
-        if (CarLifeSession.usbTicket() != null) current?.arm(if (direct) 60_000L else 90_000L, direct)
+        if (transport == CarLifeTransport.WIFI_HOTSPOT && CarLifeSession.usbTicket() != null) {
+            current?.takeIf { it.switching }?.arm(90_000L)
+        }
     }
 
     private class Attempt(val app: Context, val phone: String, val sdk: Any,
-        private val automatic: Boolean) : Runnable {
+        private val automatic: Boolean, var preparing: Boolean) : Runnable {
         @Volatile var switching = false
         @Volatile private var ownedHotspot = false
         @Volatile private var ticket: Long? = null
         private var initialMode = 0
-        private var allowDirect = false
-        private var deferred = false
         private var hotspot: PioneerVehicleHotspot? = null
 
-        fun arm(delay: Long, direct: Boolean = false) {
+        fun arm(delay: Long) {
             ticket = CarLifeSession.usbTicket()
             initialMode = mode()
-            allowDirect = direct
-            deferred = false
             main.removeCallbacks(this)
             main.postDelayed(this, delay)
             WirelessPhoneRouter.record("hotspotPending=$switching timeoutMs=$delay")
@@ -105,7 +104,7 @@ internal object PioneerCarLife {
         private fun idle(): Boolean = !CarPlayBackgroundSession.hasSession() && runCatching {
             automaticRouteEnabled(automatic, DiPlayPreferences.autoConnect(app),
                 ProjectionMode.read(app) == ProjectionMode.CARLIFE) &&
-                canSwitch(initialMode, mode(), allowDirect, ticket, CarLifeSession.usbTicket()) &&
+                canSwitch(initialMode, mode(), ticket, CarLifeSession.usbTicket()) &&
                 AirPlayPersistence.loadWirelessHotspotMode(app) == WirelessHotspotMode.PIONEER_VEHICLE &&
                 PioneerVehicleWireless.supported() &&
                 sdk.javaClass.getMethod("isAttached").invoke(sdk) == false &&
@@ -125,13 +124,12 @@ internal object PioneerCarLife {
                 .getOrDefault(false)
             val attached = runCatching { sdk.javaClass.getMethod("isAttached").invoke(sdk) == true }
                 .getOrDefault(false)
-            when (deadline(connected, attached, deferred, switching)) {
+            when (deadline(connected, attached, switching)) {
                 Deadline.KEEP -> {
                     WirelessPhoneRouter.record("SDK connected at deadline")
                     return
                 }
                 Deadline.GRACE -> {
-                    deferred = true
                     WirelessPhoneRouter.record("SDK attached, allowing 15s for handshake")
                     main.postDelayed(this, 15_000L)
                     return
@@ -198,6 +196,7 @@ internal object PioneerCarLife {
                     ownedHotspot = true
                     runCatching {
                         sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 5)
+                        preparing = false
                         WirelessPhoneRouter.record("AP ready, waiting for CarLife")
                     }.onFailure { failed(expected, it) }
                 }
@@ -212,6 +211,7 @@ internal object PioneerCarLife {
                     stopHotspotTransport()
                     WirelessPhoneRouter.record("AP cancelled or failed " + failureDetail(failure))
                     stop()
+                    CarLifeLauncher.hotspotFailed()
                 }
             }
         }
@@ -222,15 +222,15 @@ internal object PioneerCarLife {
     internal fun canStopHotspot(configured: Int, active: Int, connected: Boolean) =
         configured == 5 && active == 5 && !connected
 
-    internal fun deadline(connected: Boolean, attached: Boolean, deferred: Boolean, hotspot: Boolean) = when {
+    internal fun deadline(connected: Boolean, attached: Boolean, hotspot: Boolean) = when {
         connected -> Deadline.KEEP
-        attached && !deferred -> Deadline.GRACE
+        attached -> Deadline.GRACE
         hotspot -> Deadline.RELEASE
         else -> Deadline.CHECK_PHONE
     }
 
-    internal fun canSwitch(initial: Int, live: Int, direct: Boolean, ticket: Long?, active: Long?): Boolean =
-        ticket != null && ticket == active && initial >= 0 && (live == initial || (direct && live == 9))
+    internal fun canSwitch(initial: Int, live: Int, ticket: Long?, active: Long?): Boolean =
+        ticket != null && ticket == active && initial >= 0 && live == initial
 
     internal fun automaticRouteEnabled(automatic: Boolean, autoConnect: Boolean, autoWireless: Boolean): Boolean =
         !automatic || (autoConnect && autoWireless)

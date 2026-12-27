@@ -5,7 +5,7 @@
     <string name="switch_to_carplay">Switch to CarPlay</string>
     <string name="life_direct">Wi-Fi Direct</string>
     <string name="life_hotspot">Hotspot</string>
-    <string name="life_smart">Smart · Direct first, then hotspot</string>
+    <string name="life_smart">Auto · Remember last connection and switch when idle</string>
     <string name="open_carlife">Open CarLife</string>
     <string name="carlife_android_usb_hint">Connect an Android phone over USB to start CarLife automatically.</string>
 </resources>

@@ -8,6 +8,12 @@ internal class CarLifeConnectionArbiter {
         return true
     }
     @Synchronized fun canClaim(transport: CarLifeTransport): Boolean = owner == null || owner == transport
+    @Synchronized fun acceptSdkRoute(transport: CarLifeTransport, locked: Boolean, confirmed: Boolean): Boolean {
+        if (canClaim(transport)) return claim(transport)
+        if (locked || !confirmed || owner?.isWireless() != true || !transport.isWireless()) return false
+        owner = transport
+        return true
+    }
     @Synchronized fun canSwitchDetachedUsbTo(transport: CarLifeTransport, usbAttached: Boolean): Boolean =
         owner == CarLifeTransport.USB && !usbAttached && transport.isWireless()
     @Synchronized fun switchDetachedUsbTo(transport: CarLifeTransport, usbAttached: Boolean): Boolean {

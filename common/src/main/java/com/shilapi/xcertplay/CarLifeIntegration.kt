@@ -5,11 +5,18 @@ import android.app.Application
 import android.os.Bundle
 import android.os.SystemClock
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import com.shilapi.xcertplay.network.CarHotspotStatus
 import java.lang.ref.WeakReference
 
 /** Builds one normal Application while initializing CarLife only when its runtime is packaged. */
@@ -95,6 +102,88 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     }
 
     private var resumedActivity: WeakReference<Activity>? = null
+    private val wirelessPlan = CarLifeWirelessPlan()
+    private val checkWireless = Runnable { checkWaitingRoute() }
+    private var listening = false
+    private val directGroup = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!listening || isInitialStickyBroadcast || PioneerCarLife.preparing() ||
+                CarLifeSession.waitingWireless() != LifeWireless.HOTSPOT) return
+            val group = IntentCompat.getParcelableExtra(intent, WifiP2pManager.EXTRA_WIFI_P2P_GROUP,
+                WifiP2pGroup::class.java) ?: return
+            if (CarLifeDirect.knownGroup(group)) handoff(LifeWireless.DIRECT)
+        }
+    }
+
+    private fun stopWatching() {
+        main.removeCallbacks(checkWireless)
+        wirelessPlan.reset()
+        if (listening) {
+            app.unregisterReceiver(directGroup)
+            listening = false
+        }
+    }
+
+    fun established(transport: CarLifeTransport) {
+        stopWatching()
+        if (::app.isInitialized) ProjectionMode.remember(app, transport)
+    }
+
+    fun watchWireless() {
+        stopWatching()
+        if (foreground && !CarLifeSession.connected() && CarLifeSession.currentTransport() != CarLifeTransport.USB &&
+            ProjectionMode.wireless(app) == LifeWireless.SMART) {
+            runCatching {
+                ContextCompat.registerReceiver(app, directGroup,
+                    IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
+                listening = true
+            }.onFailure { Log.w("CarLifeRuntime", "P2P group events unavailable", it) }
+            main.postDelayed(checkWireless, 1500L)
+        }
+    }
+
+    private fun checkWaitingRoute() {
+        if (!foreground || releasing || launching || CarLifeSession.connected() || CarLifeSession.usbTicket() == null ||
+            ProjectionMode.read(app) != ProjectionMode.CARLIFE || ProjectionMode.wireless(app) != LifeWireless.SMART ||
+            CarPlayBackgroundSession.hasProjection() || CarLifeSession.currentTransport() == CarLifeTransport.USB) return
+        val active = CarLifeSession.waitingWireless()
+        val next = if (active == null || !projectionFocused() || PioneerCarLife.preparing()) {
+            wirelessPlan.reset()
+            null
+        } else {
+            val busy = CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(app) != false ||
+                CarLifeDirect.releasingRadio() || active == LifeWireless.DIRECT && CarLifeDirect.negotiating()
+            wirelessPlan.next(SystemClock.elapsedRealtime(), active, CarHotspotStatus.isEnabled(app), busy)
+        }
+        if (next == null || next == LifeWireless.DIRECT && !supportsDirect(app)) {
+            main.postDelayed(checkWireless, 2000L)
+            return
+        }
+        handoff(next)
+    }
+
+    fun hotspotFailed() {
+        if (CarLifeSession.currentTransport() == CarLifeTransport.WIFI_HOTSPOT) handoff(LifeWireless.DIRECT)
+    }
+
+    private fun handoff(next: LifeWireless) {
+        if (!projectionFocused() || releasing || CarLifeSession.usbTicket() == null || !CarLifeSession.idle() ||
+            CarLifeSession.currentTransport() == CarLifeTransport.USB || CarLifeDirect.releasingRadio() ||
+            CarLifeSession.connected() || CarLifeDirect.negotiating() || CarLifeUsbAttachActivity.waitingForPermission() ||
+            CarLifeUsbRouter.carLifeUsbAttached(app) != false || CarPlayBackgroundSession.hasProjection() ||
+            ProjectionMode.read(app) != ProjectionMode.CARLIFE || ProjectionMode.wireless(app) != LifeWireless.SMART) {
+            watchWireless()
+            return
+        }
+        WirelessPhoneRouter.record("Idle wireless handoff to $next")
+        releaseThen(failed = { WirelessPhoneRouter.record("Wireless release not confirmed") }) {
+            if (CarLifeUsbRouter.startupRoute(app) == CarLifeUsbMatcher.Result.CARLIFE) return@releaseThen
+            if (foreground && ProjectionMode.read(app) == ProjectionMode.CARLIFE) {
+                val selected = ProjectionMode.wireless(app)
+                routeWireless(app, if (selected == LifeWireless.SMART) next else selected, automatic = false)
+            }
+        }
+    }
 
     fun projectionFocused() = resumedActivity?.get()?.hasWindowFocus() == true
 
@@ -111,6 +200,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
 
     fun switchToCarPlay(): Boolean {
         if (!::app.isInitialized) return true
+        stopWatching()
         launchGeneration++
         releasing = false
         launching = false
@@ -180,24 +270,40 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             if (!automatic) showProjection()
             return
         }
-        val choice = ProjectionMode.wireless(context)
-        val app = context.applicationContext
+        if (!automatic && CarLifeSession.currentTransport() != null) {
+            if (CarLifeDirect.negotiating() || CarLifeUsbAttachActivity.waitingForPermission()) return showProjection()
+            releaseThen { startSelected(context, automatic = false) }
+            return
+        }
+        routeWireless(context.applicationContext, ProjectionMode.wireless(context), automatic)
+    }
+
+    private fun supportsDirect(context: Context) =
+        context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WIFI_DIRECT) &&
+            context.getSystemService(WifiP2pManager::class.java) != null
+
+    private fun routeWireless(app: Context, choice: LifeWireless, automatic: Boolean) {
+        val selected = ProjectionMode.wireless(app)
+        val last = ProjectionMode.lastWireless(app)
+        val hotspotOn = CarHotspotStatus.isEnabled(app) == true
         val pioneer = com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() &&
+            com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesModel() &&
             AirPlayPersistence.loadWirelessHotspotMode(app) ==
                 com.shilapi.xcertplay.orchestration.WirelessHotspotMode.PIONEER_VEHICLE
-        if (choice == LifeWireless.DIRECT || !pioneer) {
-            val hotspot = choice == LifeWireless.HOTSPOT
+        val supportsDirect = supportsDirect(app)
+        if (choice == LifeWireless.DIRECT || !pioneer || hotspotOn) {
+            val hotspot = CarLifeWirelessPlan.first(choice, last, hotspotOn, supportsDirect) == LifeWireless.HOTSPOT
             open(app, direct = !hotspot, hotspot = hotspot, automatic = automatic)
             return
         }
         val token = ++launchGeneration
         Thread({
-            val phone = runCatching { WirelessPhoneRouter.connected(app).singleOrNull() }
+            val phone = runCatching { WirelessPhoneRouter.connectedNow(app).singleOrNull() }
                 .getOrNull()?.takeIf { it.hint == PhoneProfiles.Hint.ANDROID_NAME }
-            val hotspot = choice == LifeWireless.HOTSPOT || phone != null &&
-                !runCatching { WirelessPhoneRouter.directAvailable(app, phone) }.getOrDefault(false)
+            val direct = supportsDirect && (phone == null || runCatching { WirelessPhoneRouter.directAvailable(app, phone) }.getOrDefault(false))
+            val hotspot = CarLifeWirelessPlan.first(choice, last, hotspotOn, direct) == LifeWireless.HOTSPOT
             main.post {
-                if (token == launchGeneration && ProjectionMode.wireless(app) == choice) {
+                if (token == launchGeneration && ProjectionMode.wireless(app) == selected && !CarLifeSession.connected()) {
                     open(app, direct = !hotspot, hotspot = hotspot, pioneerPhone = phone?.address, automatic = automatic)
                 }
             }
@@ -235,6 +341,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         }.onFailure { Log.w("CarLifeRuntime", "Session setup failed", it) }
         usbRequested = false
         directUntil = 0L
+        watchWireless()
         if ((!requested && !hotspot) || CarPlayBackgroundSession.hasProjection()) return
         if (phone != null && hotspot) {
             PioneerCarLife.begin(app, phone, sdk, false, automatic)
@@ -254,19 +361,11 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             Log.i("CarLifeRuntime", "Wireless mode requested=$wirelessMode")
         }.onFailure { Log.w("CarLifeRuntime", "Wireless mode unavailable", it) }
         if (phone != null) PioneerCarLife.begin(app, phone, sdk, true, automatic)
-        else if (wirelessMode == 9 && ProjectionMode.wireless(app) == LifeWireless.SMART) {
-            val token = launchGeneration
-            main.postDelayed({
-                if (token == launchGeneration && CarLifeSession.directIdle() &&
-                    ProjectionMode.wireless(app) == LifeWireless.SMART && CarLifeUsbRouter.carLifeUsbAttached(app) == false) {
-                    releaseThen { open(app, hotspot = true, automatic = automatic) }
-                }
-            }, 45_000L)
-        }
     }
 
     override fun onActivityPaused(activity: Activity) {
         if (resumedActivity?.get() === activity) {
+            stopWatching()
             CarLifeModeSwitch.detach()
             resumedActivity = null
             foreground = false
