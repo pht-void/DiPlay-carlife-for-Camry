@@ -915,6 +915,12 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         startAppearanceUpdates()
         pausedForAdbSwitchChange = false
         recordCamryBootDraw()
+        if (page == "home" && CarLifeModeSwitch.consume(intent) &&
+            ProjectionMode.read(this) == ProjectionMode.CARLIFE && !CarLifeSession.connected()) {
+            initialLaunch = false
+            selectProtocol(ProjectionMode.CARPLAY)
+            return
+        }
         if (initialLaunch) {
             initialLaunch = false
             when (ProjectionMode.read(this)) {
@@ -1082,9 +1088,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 render()
             }, matchButton(10, 52))
         }
-        content.addView(button(getString(R.string.change_protocol), false) {
-            selectProtocol(ProjectionMode.CHOOSE)
-        }, matchButton(16, 52))
         content.addView(button(getString(R.string.settings), false) { page = "settings"; render() }, matchButton(10, 52))
     }
 
@@ -1256,6 +1259,18 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         val content = column()
         scroll.addView(content)
         val header = if (page == "settings") settingsHeader(compact) else standardHeader(compact)
+        val pinHeader = page == "home" && CarLifeLauncher.isAvailable(this) &&
+            ProjectionMode.read(this) != ProjectionMode.CHOOSE
+        if (pinHeader) {
+            header.addView(button(getString(R.string.change_protocol), false) {
+                selectProtocol(ProjectionMode.CHOOSE)
+            }.apply {
+                isSingleLine = true
+                textSize = if (compact) 16f else 18f
+            }, LinearLayout.LayoutParams(-2, dp(if (compact) 44 else 52)).apply {
+                marginStart = dp(if (compact) 8 else 12)
+            })
+        }
         val root: View = if (page == "settings" && isExpandedSettingsLayout) {
             content.setPadding(0, 0, 0, dp(32))
             settingsCategoryContent(content)
@@ -1263,7 +1278,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         } else {
             if (compact) content.setPadding(dp(12), dp(10), dp(12), dp(12))
             else content.setPadding(dp(32), dp(24), dp(32), dp(32))
-            content.addView(header)
+            if (pinHeader) {
+                header.setPadding(content.paddingLeft, content.paddingTop, content.paddingRight, 0)
+                content.setPadding(content.paddingLeft, 0, content.paddingRight, content.paddingBottom)
+            } else content.addView(header)
             content.addView(space(when {
                 compact && (page == "settings" || page == "home") -> SETTINGS_BLOCK_GAP_DP
                 compact -> 8
@@ -1279,7 +1297,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 "backup" -> backup(content)
                 else -> home(content)
             }
-            scroll
+            if (pinHeader) column().apply {
+                setBackgroundColor(BG)
+                addView(header)
+                addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            } else scroll
         }
         // Keep the background full screen, but all controls inside the camera and
         // visible system/keyboard bounds. Insets are physical pixels, not scaled dp.
@@ -1572,12 +1594,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         right.addView(homeButton(getString(R.string.connect_with_usb), false) { connect(false) }, matchButton(height = if (compact) 54 else 68))
         if (!compact) right.addView(label(getString(R.string.plug_your_iphone_into_a_usb_data_port_allow_carplay_when_y), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
         else right.addView(space(16))
-        if (CarLifeLauncher.isAvailable(this)) {
-            right.addView(homeButton(getString(R.string.change_protocol), false) {
-                selectProtocol(ProjectionMode.CHOOSE)
-            }, matchButton(height = if (compact) 54 else 68))
-            right.addView(space(12))
-        }
         right.addView(homeButton(getString(R.string.settings), false) { page = "settings"; render() }, matchButton(height = if (compact) 54 else 68))
         if (!compact) right.addView(label(getString(R.string.make_diplay_feel_right_for_your_car), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(24)) })
         else right.addView(space(12))

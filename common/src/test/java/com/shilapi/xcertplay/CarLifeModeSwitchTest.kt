@@ -1,0 +1,39 @@
+package com.shilapi.xcertplay
+
+import android.app.Activity
+import android.content.Intent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [25], qualifiers = "zh-rCN-w800dp-h432dp-land-mdpi")
+class CarLifeModeSwitchTest {
+    @Test fun waitingButtonIsUniqueAndRequestIsOneShot() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        val originalCount = content.childCount
+        try {
+            CarLifeModeSwitch.attach(activity)
+            CarLifeModeSwitch.attach(activity)
+            check(content.childCount == originalCount + 1)
+            val button = content.getChildAt(originalCount) as Button
+            check(button.visibility == View.VISIBLE && button.performClick())
+            val request = shadowOf(activity).nextStartedActivity
+            check(request.component?.className == DiPlayActivity::class.java.name)
+            check(request.getStringExtra("page") == "home")
+            check(!CarLifeModeSwitch.consume(Intent().putExtra("page", "home")))
+            check(CarLifeModeSwitch.consume(request))
+            check(!CarLifeModeSwitch.consume(request))
+        } finally {
+            CarLifeModeSwitch.detach()
+        }
+        check(content.childCount == originalCount)
+    }
+}

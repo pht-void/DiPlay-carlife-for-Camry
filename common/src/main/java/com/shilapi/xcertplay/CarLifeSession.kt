@@ -16,6 +16,10 @@ internal object CarLifeSession {
     private var attempts = 0
     private var observed: Any? = null
     private var established: CarLifeTransport? = null
+        set(value) {
+            field = value
+            main.post { CarLifeModeSwitch.refresh() }
+        }
     @Volatile private var suspended = false
     @Volatile private var generation = 0L
     @Volatile private var intentional = false

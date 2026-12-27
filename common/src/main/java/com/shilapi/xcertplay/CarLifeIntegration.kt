@@ -215,6 +215,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             activity.finish()
             return
         }
+        CarLifeModeSwitch.attach(activity)
         val requested = directUntil > SystemClock.elapsedRealtime()
         val phone = pendingPhone
         val hotspot = pendingHotspot
@@ -266,6 +267,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
 
     override fun onActivityPaused(activity: Activity) {
         if (resumedActivity?.get() === activity) {
+            CarLifeModeSwitch.detach()
             resumedActivity = null
             foreground = false
         }
