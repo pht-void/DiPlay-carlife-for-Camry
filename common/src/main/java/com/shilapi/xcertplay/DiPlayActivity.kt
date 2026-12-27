@@ -1048,6 +1048,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private fun openCarLife() {
         cancelPhoneScan()
         startupHotspotCancelled = true
+        if (CarLifeSession.currentTransport() == CarLifeTransport.USB &&
+            CarLifeUsbRouter.carLifeUsbAttached(this) == false) {
+            CarLifeLauncher.open(this, direct = true)
+            return
+        }
         if (!CarLifeLauncher.isAvailable(this) || CarLifeLauncher.busy() ||
             CarPlayBackgroundSession.hasSession() ||
             !com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesModel() ||

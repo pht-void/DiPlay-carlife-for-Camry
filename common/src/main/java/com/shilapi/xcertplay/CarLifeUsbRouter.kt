@@ -187,6 +187,13 @@ class CarLifeUsbRouter : BroadcastReceiver() {
         private var lastLaunch = -5000L
         private var lastNode: String? = null
 
+        fun carLifeUsbAttached(context: Context): Boolean? {
+            val manager = context.getSystemService(UsbManager::class.java) ?: return null
+            return manager.deviceList.values.any {
+                CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.CARLIFE
+            }
+        }
+
         fun startupRoute(context: Context): CarLifeUsbMatcher.Result {
             val devices = runCatching { context.getSystemService(UsbManager::class.java)?.deviceList }
                 .getOrNull().orEmpty().values.sortedBy { it.deviceName }

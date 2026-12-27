@@ -39,6 +39,12 @@ internal object CarLifeSession {
     fun currentTransport(): CarLifeTransport? = arbiter.current()
     fun canClaim(transport: CarLifeTransport): Boolean = arbiter.canClaim(transport)
     fun claim(transport: CarLifeTransport): Boolean = arbiter.claim(transport)
+    fun claimAfterDetachedUsb(transport: CarLifeTransport, usbAttached: Boolean?): Boolean {
+        if (arbiter.canClaim(transport)) return arbiter.claim(transport)
+        if (usbAttached != false || !arbiter.switchDetachedUsbTo(transport, usbAttached)) return false
+        established = null
+        return true
+    }
     fun releaseClaim(transport: CarLifeTransport) = arbiter.release(transport)
     fun hasActiveConnection(): Boolean = established != null || arbiter.current() != null
 

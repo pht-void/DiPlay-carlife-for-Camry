@@ -22,4 +22,22 @@ class CarLifeConnectionArbiterTest {
         assertTrue(arbiter.claim(CarLifeTransport.WIFI_HOTSPOT))
         assertFalse(arbiter.claim(CarLifeTransport.WIFI_DIRECT))
     }
+
+    @Test fun detachedUsbCanBeReplacedByManualWirelessRequest() {
+        val arbiter = CarLifeConnectionArbiter()
+        assertTrue(arbiter.claim(CarLifeTransport.USB))
+        assertTrue(arbiter.canSwitchDetachedUsbTo(CarLifeTransport.WIFI_DIRECT, false))
+        assertTrue(arbiter.switchDetachedUsbTo(CarLifeTransport.WIFI_DIRECT, false))
+        assertFalse(arbiter.canClaim(CarLifeTransport.USB))
+        assertTrue(arbiter.canClaim(CarLifeTransport.WIFI_DIRECT))
+    }
+
+    @Test fun usbOwnerIsPreservedWhileCableOrNonWirelessTransportIsPresent() {
+        val arbiter = CarLifeConnectionArbiter()
+        assertTrue(arbiter.claim(CarLifeTransport.USB))
+        assertFalse(arbiter.switchDetachedUsbTo(CarLifeTransport.WIFI_DIRECT, true))
+        assertFalse(arbiter.switchDetachedUsbTo(CarLifeTransport.USB, false))
+        assertFalse(arbiter.switchDetachedUsbTo(CarLifeTransport.WIFI_HOTSPOT, true))
+        assertTrue(arbiter.canClaim(CarLifeTransport.USB))
+    }
 }

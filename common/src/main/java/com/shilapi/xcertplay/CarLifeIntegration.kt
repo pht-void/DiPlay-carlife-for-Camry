@@ -196,9 +196,20 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             showProjection()
             return
         }
-        if (requestedTransport != null && !CarLifeSession.claim(requestedTransport)) {
-            Log.i("CarLifeRuntime", "Connection already owned by " + CarLifeSession.currentTransport())
-            return
+        if (requestedTransport != null) {
+            val previousTransport = CarLifeSession.currentTransport()
+            val detachedUsb = requestedTransport in setOf(
+                CarLifeTransport.WIFI_DIRECT, CarLifeTransport.WIFI_HOTSPOT,
+            ) && previousTransport == CarLifeTransport.USB
+            val usbAttached = if (detachedUsb) CarLifeUsbRouter.carLifeUsbAttached(context) else null
+            if (!CarLifeSession.claimAfterDetachedUsb(requestedTransport, usbAttached)) {
+                Log.i("CarLifeRuntime", "Connection already owned by " + previousTransport +
+                    if (detachedUsb) " usbAttached=$usbAttached" else "")
+                return
+            }
+            if (detachedUsb && usbAttached == false) {
+                Log.i("CarLifeRuntime", "Replacing detached USB session with " + requestedTransport)
+            }
         }
         if ((direct || hotspot) && (busy() || CarPlayBackgroundSession.hasProjection())) {
             requestedTransport?.let(CarLifeSession::releaseClaim)
