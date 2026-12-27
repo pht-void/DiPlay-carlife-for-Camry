@@ -88,6 +88,11 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     private var pendingAutomatic = true
     @Volatile private var foreground = false
     fun inForeground() = foreground
+
+    fun directRecoveryAllowed() = ::app.isInitialized && !releasing && !launching &&
+        ProjectionMode.read(app) == ProjectionMode.CARLIFE && !CarPlayBackgroundSession.hasSession() &&
+        !PioneerCarLife.preparing() && !PioneerCarLife.managingHotspot() &&
+        !CarLifeUsbAttachActivity.waitingForPermission() && CarLifeUsbRouter.carLifeUsbAttached(app) == false
     private var initialized = false
     private var launchGeneration = 0L
     private var launching = false

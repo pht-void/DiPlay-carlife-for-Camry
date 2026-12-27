@@ -11,6 +11,7 @@ import java.lang.reflect.Proxy
 @Keep
 internal object CarLifeSession {
     private val main = Handler(Looper.getMainLooper())
+    private val directRecovery = CarLifeDirectRecovery(main)
     private val delays = longArrayOf(1000, 3000, 7000, 15000)
     private var pending: Runnable? = null
     private var attempts = 0
@@ -69,6 +70,7 @@ internal object CarLifeSession {
     fun releaseClaim(transport: CarLifeTransport) = arbiter.release(transport)
 
     private fun cancel() {
+        directRecovery.cancel()
         reconnectUntil = 0L
         generation++
         CarLifeDirect.cancel()
@@ -156,6 +158,26 @@ internal object CarLifeSession {
         }
     }
 
+    private fun watchDirectReconnect(sdk: Any) {
+        val ticket = usbTicket() ?: return
+        directRecovery.arm(
+            eligible = {
+                ticket == usbTicket() && observed === sdk && arbiter.current() == null &&
+                    waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
+            },
+            negotiating = { CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio() },
+        ) {
+            CarLifeTiming.mark("rebuild_direct")
+            cancel()
+            protectTransition()
+            reconnectUntil = SystemClock.elapsedRealtime() + 45_000L
+            CarLifeDirect.disconnected()
+            runCatching {
+                sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 9)
+            }.onFailure { Log.w("CarLifeSession", "Direct transport rebuild failed", it) }
+        }
+    }
+
     private fun confirmed(sdk: Any, type: Int) = runCatching {
         sdk.javaClass.getMethod("getFeature", String::class.java, Int::class.javaPrimitiveType)
             .invoke(sdk, "CONNECT_TYPE", 0) == type
@@ -213,7 +235,10 @@ internal object CarLifeSession {
 
     private fun changed(sdk: Any, event: String) {
         when (event) {
-            "onConnectionAttached" -> CarLifeTiming.mark("attached")
+            "onConnectionAttached" -> {
+                directRecovery.cancel()
+                CarLifeTiming.mark("attached")
+            }
             "onConnectionDetached" -> {
                 val previous = established ?: return
                 established = null
@@ -224,6 +249,7 @@ internal object CarLifeSession {
                 if (previous == CarLifeTransport.WIFI_DIRECT && !suspended && !intentional) {
                     reconnectUntil = SystemClock.elapsedRealtime() + 60_000
                     CarLifeDirect.disconnected()
+                    watchDirectReconnect(sdk)
                     Log.i("CarLifeDirect", "Wireless projection detached")
                 }
                 CarLifeExternalBridge.publishConnection(CarLifeConnectionEvent(previous, CarLifeConnectionPhase.DISCONNECTED))
