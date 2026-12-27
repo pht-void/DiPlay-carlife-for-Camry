@@ -3,7 +3,15 @@ set -euo pipefail
 wireless_root="$(cd "$(dirname "$0")/../.." && pwd)"
 wireless_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [ -z "$wireless_sdk" ]; then wireless_sdk="$(sed -n 's/^sdk.dir=//p' "$wireless_root/local.properties")"; fi
-case "$(uname -s)" in Darwin) wireless_host=darwin-x86_64;; Linux) wireless_host=linux-x86_64;; *) exit 1;; esac
+case "$(uname -s)" in
+  Darwin) wireless_host=darwin-x86_64;;
+  Linux) wireless_host=linux-x86_64;;
+  MINGW*|MSYS*|CYGWIN*)
+    wireless_host=windows-x86_64
+    wireless_sdk="$(cygpath -u "$wireless_sdk")"
+    ;;
+  *) exit 1;;
+esac
 wireless_cc="$wireless_sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/$wireless_host/bin/armv7a-linux-androideabi23-clang"
 wireless_source="$wireless_root/pioneer-adapter/src/main/cpp/wireless"
 wireless_output="$wireless_root/pioneer-adapter/build/generated/wireless-assets"
