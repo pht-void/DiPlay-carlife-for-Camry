@@ -4,7 +4,7 @@ internal object CarLifeStartup {
     enum class DirectAction { WAIT, REFRESH, INVITE }
 
     fun directAction(elapsed: Long, matched: Boolean, refreshed: Boolean): DirectAction = when {
-        matched && elapsed >= 22_500L -> DirectAction.INVITE
+        matched && elapsed >= 1_500L -> DirectAction.INVITE
         !matched && !refreshed && elapsed >= 15_000L -> DirectAction.REFRESH
         else -> DirectAction.WAIT
     }

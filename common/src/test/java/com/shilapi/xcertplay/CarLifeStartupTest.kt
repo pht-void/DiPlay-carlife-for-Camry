@@ -8,15 +8,14 @@ import org.junit.Test
 class CarLifeStartupTest {
     @Test fun leaveTimeForPhoneInitiatedNegotiation() {
         assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_000, false, false))
-        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_500, true, false))
+        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_499, true, false))
         assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(14_999, false, false))
-        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(22_499, true, false))
     }
 
     @Test fun refreshOnlyOnceAndInviteOnlyMatchedPeer() {
         assertEquals(DirectAction.REFRESH, CarLifeStartup.directAction(15_000, false, false))
-        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(22_500, false, true))
-        assertEquals(DirectAction.INVITE, CarLifeStartup.directAction(22_500, true, true))
+        assertEquals(DirectAction.WAIT, CarLifeStartup.directAction(1_500, false, true))
+        assertEquals(DirectAction.INVITE, CarLifeStartup.directAction(1_500, true, true))
     }
 
     @Test fun onlyConnectedUnfocusedHotspotNeedsForegroundRetry() {
