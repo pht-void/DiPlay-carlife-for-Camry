@@ -37,6 +37,18 @@ internal object CarLifeStartup {
         transport == CarLifeTransport.WIFI_HOTSPOT && !focused && connected
 
     enum class TransportAction { NONE, USB, RESUME }
+    enum class UsbHandoffAction { WAIT, USB, WIRELESS }
+
+    fun usbPreemptsLaunch(usb: Boolean, launching: Boolean, current: CarLifeTransport?): Boolean =
+        usb && launching && current != CarLifeTransport.USB
+
+    fun usbHandoffAction(attached: Boolean?, permissionPending: Boolean, expired: Boolean): UsbHandoffAction =
+        when {
+            attached == true -> UsbHandoffAction.USB
+            permissionPending -> UsbHandoffAction.WAIT
+            expired -> UsbHandoffAction.WIRELESS
+            else -> UsbHandoffAction.WAIT
+        }
 
     fun transportAction(
         usb: Boolean,

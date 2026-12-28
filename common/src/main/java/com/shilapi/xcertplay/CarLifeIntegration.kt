@@ -187,6 +187,23 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         PioneerCarLife.afterRelease(::checkRelease)
     }
 
+    private fun resumeAfterUsbHandoff(context: Context, automatic: Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 3000L
+        fun checkUsb() {
+            val action = CarLifeStartup.usbHandoffAction(
+                CarLifeUsbRouter.carLifeUsbAttached(context),
+                CarLifeUsbAttachActivity.waitingForPermission(),
+                SystemClock.elapsedRealtime() >= deadline
+            )
+            when (action) {
+                CarLifeStartup.UsbHandoffAction.USB -> open(context, usb = true, automatic = automatic)
+                CarLifeStartup.UsbHandoffAction.WIRELESS -> startSelected(context, automatic)
+                CarLifeStartup.UsbHandoffAction.WAIT -> main.postDelayed(::checkUsb, 150L)
+            }
+        }
+        checkUsb()
+    }
+
     fun recoverRemovedUsb(): Boolean {
         if (!::app.isInitialized || releasing || !CarLifeSession.wasUsb() ||
             ProjectionMode.read(app) != ProjectionMode.CARLIFE || CarLifeUsbRouter.carLifeUsbAttached(app) != false ||
@@ -345,10 +362,12 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         }
         if (!usb && (CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(context) == true)) return
         val recoveringWireless = usb && previous == null && CarLifeSession.waitingWireless() != null
-        if (recoveringWireless || previous != null && previous != requestedTransport) {
+        val usbPreemptsLaunch = CarLifeStartup.usbPreemptsLaunch(usb, launching, previous)
+        if (usbPreemptsLaunch || recoveringWireless || previous != null && previous != requestedTransport) {
             if (!usb && (automatic && previous != CarLifeTransport.USB || CarLifeUsbRouter.carLifeUsbAttached(context) != false)) return
             releaseThen {
                 if (usb && CarLifeUsbRouter.carLifeUsbAttached(context) == true) open(context, usb = true)
+                else if (usb) resumeAfterUsbHandoff(context, automatic)
                 else startSelected(context, automatic)
             }
             return
