@@ -85,9 +85,9 @@ internal object CarLifeBle {
             release()
             return
         }
-        val allowed = runCatching { eligible() }.getOrDefault(false)
+        val allowed = runCatching { eligible() && !CarLifeDirect.negotiating() }.getOrDefault(false)
         if (!allowed || !window.broadcasting(now)) release()
-        if (allowed && !CarLifeDirect.negotiating() && active == null) {
+        if (allowed && active == null) {
             if (window.take(now)) advertise()
         }
         main.postDelayed(tick, 500L)

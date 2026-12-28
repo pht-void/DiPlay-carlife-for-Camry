@@ -132,6 +132,7 @@ internal object CarLifeDirect {
             if (ticket != CarLifeSession.usbTicket() || current?.socket === socket || releasing?.ticket == ticket) return@post
             if (!PioneerCarLife.accepts(socket.remoteDevice.address)) return@post
             val manager = app.getSystemService(WifiP2pManager::class.java) ?: return@post
+            CarLifeBle.stop()
             cancel()
             val attempt = Attempt(socket, channel, manager, ticket)
             current = attempt
