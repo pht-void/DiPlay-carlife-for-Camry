@@ -342,11 +342,13 @@ def route_direct_cleanup(root: Path) -> None:
     directory = root / "com/baidu/carlife/sdk/receiver/transport/instant"
     manager = directory / "WifiDirectManager.smali"
     task = directory / "WifiDirectDiscoverableTask.smali"
+    setup = directory / "InstantConnectionSetup.smali"
     manager_owner = "Lcom/baidu/carlife/sdk/receiver/transport/instant/WifiDirectManager;"
     task_owner = "Lcom/baidu/carlife/sdk/receiver/transport/instant/WifiDirectDiscoverableTask;"
     context = "Lcom/baidu/carlife/sdk/CarLifeContext;"
     manager_code = manager.read_text(encoding="utf-8")
     task_code = task.read_text(encoding="utf-8")
+    setup_code = setup.read_text(encoding="utf-8")
     field = ".field private volatile diPlayTerminated:Z\n\n"
     for source in (manager_code, task_code):
         if "diPlayTerminated" in source:
@@ -390,8 +392,37 @@ def route_direct_cleanup(root: Path) -> None:
         task_code = guard_direct_lifecycle(task_code, task_owner, signature)
     task_code = guard_direct_lifecycle(task_code, task_owner,
         ".method public final terminate()V", terminate=True)
+    manager_code += f"""
+.method public final diPlayForReconnect(){manager_owner}
+    .registers 4
+    iget-boolean v0, p0, {manager_owner}->diPlayTerminated:Z
+    if-nez v0, :diplay_replace_direct
+    return-object p0
+    :diplay_replace_direct
+    iget-object v0, p0, {manager_owner}->context:{context}
+    iget-object v1, p0, {manager_owner}->callbacks:Lcom/baidu/carlife/sdk/receiver/transport/instant/WifiDirectManager$Callbacks;
+    new-instance v2, {manager_owner}
+    invoke-direct {{v2, v0, v1}}, {manager_owner}-><init>({context}Lcom/baidu/carlife/sdk/receiver/transport/instant/WifiDirectManager$Callbacks;)V
+    return-object v2
+.end method
+"""
+    setup_field = ".field private final wifiDirectManager:" + manager_owner
+    if setup_code.count(setup_field) != 1:
+        raise ValueError("Unexpected direct setup manager field")
+    setup_code = setup_code.replace(setup_field, setup_field.replace("private final", "private volatile"))
+    setup_start = ".method public final connect()V\n    .registers 2\n"
+    if setup_code.count(setup_start) != 1:
+        raise ValueError("Unexpected direct setup connect method")
+    setup_owner = "Lcom/baidu/carlife/sdk/receiver/transport/instant/InstantConnectionSetup;"
+    setup_code = setup_code.replace(setup_start, setup_start + f"""
+    iget-object v0, p0, {setup_owner}->wifiDirectManager:{manager_owner}
+    invoke-virtual {{v0}}, {manager_owner}->diPlayForReconnect(){manager_owner}
+    move-result-object v0
+    iput-object v0, p0, {setup_owner}->wifiDirectManager:{manager_owner}
+""")
     manager.write_text(manager_code, encoding="utf-8")
     task.write_text(task_code, encoding="utf-8")
+    setup.write_text(setup_code, encoding="utf-8")
 
 
 def continue_bonded_discovery(code: str) -> str:
