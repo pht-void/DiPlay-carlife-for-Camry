@@ -37,11 +37,17 @@ internal class CarLifeInvitePolicy {
     @Synchronized fun take(now: Long, known: Boolean): Int? {
         expire(now)
         if (state == State.STOPPED || state == State.PASSIVE) return null
-        if (lastInvite?.let { now - it < CarLifeStartup.retryDelay(attempts, known) } == true) return null
+        if (lastInvite?.let { now - it < retryDelay(now, attempts, known) } == true) return null
         lastInvite = now
         attempts++
         if (state == State.STARTING && attempts >= 3) state = State.PASSIVE
         return attempts
+    }
+
+    @Synchronized fun retryDelay(now: Long, attempt: Int, known: Boolean): Long {
+        expire(now)
+        val delay = CarLifeStartup.retryDelay(attempt, known)
+        return if (state == State.RECOVERING && known) delay.coerceAtMost(5_000L) else delay
     }
 
     private fun expire(now: Long) {

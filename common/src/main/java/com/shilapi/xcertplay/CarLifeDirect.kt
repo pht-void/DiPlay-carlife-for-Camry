@@ -124,7 +124,7 @@ internal object CarLifeDirect {
                 if (paired.singleOrNull { it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.PHONE } != device) return false
             }
             window.count++
-            window.next = now + CarLifeStartup.retryDelay(window.count, last == device.address)
+            window.next = now + invitations.retryDelay(now, window.count, last == device.address)
             true
         }.getOrDefault(false)
     }
