@@ -357,6 +357,22 @@ def route_direct_invites(root: Path) -> None:
     selector.write_text(callback.replace(select, notify + select), encoding="utf-8")
 
 
+def route_direct_ble(root: Path) -> None:
+    path = root / "m7/g.smali"
+    source = path.read_text(encoding="utf-8")
+    method = ".method public static a()V\n    .registers 21\n"
+    if source.count(method) != 1:
+        raise ValueError("Unexpected CarLife BLE entry")
+    start = source.index(method) + len(method)
+    end = source.index(".end method", start)
+    body = source[start:end]
+    advertiser = "Landroid/bluetooth/le/BluetoothLeAdvertiser;->"
+    if any(body.count(advertiser + name) != 1 for name in ("startAdvertising(", "stopAdvertising(")):
+        raise ValueError("Unexpected CarLife BLE lifecycle")
+    redirect = "    invoke-static {}, Lcom/shilapi/xcertplay/CarLifeBle;->refresh()V\n    return-void\n"
+    path.write_text(source[:start] + redirect + source[end:], encoding="utf-8")
+
+
 def route_projection(root: Path) -> None:
     decoder = root / "f8/d.smali"
     source = decoder.read_text(encoding="utf-8")
@@ -491,6 +507,7 @@ def main() -> None:
         route_reconnect(root)
         route_direct(root)
         route_direct_invites(root)
+        route_direct_ble(root)
         route_projection(root)
         route_audio(root)
         route_navigation(root)
