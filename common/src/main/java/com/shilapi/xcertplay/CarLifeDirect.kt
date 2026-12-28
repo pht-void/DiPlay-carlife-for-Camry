@@ -32,6 +32,8 @@ internal object CarLifeDirect {
     @Volatile private var releasing: Attempt? = null
     private class RetryWindow(var count: Int = 0, var next: Long = 0)
     private val retries = WeakHashMap<Any, RetryWindow>()
+    private val invitations = CarLifeInvitePolicy()
+    private val programmatic = ThreadLocal<Boolean>()
     private val prefs get() = app.getSharedPreferences("carlife_direct", Context.MODE_PRIVATE)
 
     @Synchronized fun disconnected() {
@@ -42,6 +44,55 @@ internal object CarLifeDirect {
     fun install(context: Context) {
         app = context.applicationContext
     }
+
+    @Synchronized fun startInvites(manual: Boolean) {
+        if (manual) retries.clear()
+        invitations.start(manual)
+    }
+
+    fun stopInvites() = invitations.stop()
+
+    fun recoverInvites() = invitations.recover(SystemClock.elapsedRealtime())
+
+    @Synchronized fun bluetoothConnected(address: String) {
+        if (!::app.isInitialized || CarLifeSession.usbTicket() == null || CarLifeSession.connected()) return
+        val last = prefs.getString("lastPhone", null)
+        if ((last == null || last == address) && invitations.bluetoothConnected(SystemClock.elapsedRealtime())) {
+            retries.clear()
+        }
+    }
+
+    fun dispatchSelection(action: () -> Any?): Any? {
+        programmatic.set(true)
+        return try {
+            action()
+        } finally {
+            programmatic.remove()
+        }
+    }
+
+    @JvmStatic fun selected(type: Int) {
+        if (programmatic.get() == true || !::app.isInitialized || !CarLifeSession.allowed() ||
+            CarLifeSession.connected() || ProjectionMode.read(app) != ProjectionMode.CARLIFE) return
+        if (type != 9) return stopInvites()
+        if (CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(app) == true) return
+        CarLifeSession.activate()
+        startInvites(manual = true)
+    }
+
+    @JvmStatic fun allowInvite(owner: Any, device: BluetoothDevice): Boolean = runCatching {
+        if (!::app.isInitialized || CarLifeSession.usbTicket() == null || releasing != null ||
+            CarLifeSession.connected() || CarLifeSession.currentTransport() == CarLifeTransport.USB ||
+            CarPlayBackgroundSession.hasSession() || ProjectionMode.read(app) != ProjectionMode.CARLIFE ||
+            PioneerCarLife.managingHotspot() || CarLifeUsbAttachActivity.waitingForPermission() ||
+            CarLifeUsbRouter.carLifeUsbAttached(app) == true || !PioneerCarLife.accepts(device.address)) return false
+        if (!owner.javaClass.getDeclaredField("isReady").apply { isAccessible = true }.getBoolean(owner)) return false
+        val known = prefs.getString("lastPhone", null) == device.address
+        if (!known && device.bluetoothClass?.majorDeviceClass != BluetoothClass.Device.Major.PHONE) return false
+        val attempt = invitations.take(SystemClock.elapsedRealtime(), known) ?: return false
+        Log.i(TAG, "Bluetooth invitation attempt=$attempt")
+        true
+    }.getOrDefault(false)
 
     @JvmStatic @Synchronized fun retryBonded(owner: Any, device: BluetoothDevice): Boolean {
         val ticket = CarLifeSession.usbTicket() ?: return false
@@ -62,7 +113,6 @@ internal object CarLifeDirect {
             }
             window.count++
             window.next = now + CarLifeStartup.retryDelay(window.count, last == device.address)
-            Log.i(TAG, "Paired phone retry " + window.count)
             true
         }.getOrDefault(false)
     }

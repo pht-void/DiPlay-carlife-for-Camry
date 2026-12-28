@@ -285,6 +285,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             return
         }
         if (automatic && !DiPlayPreferences.autoConnect(context)) return
+        if (automatic && CarLifeSession.allowed() && CarLifeSession.usbTicket() == null) return
         if (CarLifeSession.connected()) {
             showProjection()
             return
@@ -296,6 +297,10 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         if (!automatic && CarLifeSession.currentTransport() != null) {
             val selected = ProjectionMode.wireless(context)
             val waiting = CarLifeSession.waitingWireless()
+            if (waiting == LifeWireless.DIRECT && selected != LifeWireless.HOTSPOT &&
+                !CarLifeDirect.negotiating() && !CarLifeUsbAttachActivity.waitingForPermission()) {
+                CarLifeDirect.startInvites(manual = true)
+            }
             if (CarLifeDirect.negotiating() || CarLifeUsbAttachActivity.waitingForPermission() ||
                 (waiting != null && (selected == LifeWireless.SMART || selected == waiting))) {
                 return showProjection()
@@ -385,7 +390,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             val callback = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
                 if (method.name == "invoke" && (token != launchGeneration || !CarLifeSession.allowed() ||
                         ProjectionMode.read(app) != ProjectionMode.CARLIFE)) null
-                else method.invoke(delegate, *args.orEmpty())
+                else CarLifeDirect.dispatchSelection { method.invoke(delegate, *args.orEmpty()) }
             }
             Class.forName("m7.g0").getMethod("a", Activity::class.java, Int::class.javaPrimitiveType,
                 type).invoke(null, activity, wirelessMode, callback)
@@ -448,6 +453,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         run {
             PioneerCarLife.stop()
             CarLifeSession.activate()
+            if (direct) CarLifeDirect.startInvites(manual = !automatic) else CarLifeDirect.stopInvites()
             pendingPhone = pioneerPhone
             pendingHotspot = hotspot && pioneerPhone != null
             pendingAutomatic = automatic

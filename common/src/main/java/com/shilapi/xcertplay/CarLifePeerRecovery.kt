@@ -110,7 +110,7 @@ internal object CarLifePeerRecovery {
             }
         }
         pending = task
-        main.postDelayed(task, (started + 6500L - now).coerceAtLeast(1500L))
+        main.postDelayed(task, 1500L)
     }
 
     private fun handshaking(sdk: Any): Boolean = runCatching {

@@ -81,6 +81,7 @@ internal object CarLifeSession {
     }
 
     @JvmStatic fun manualDisconnect() {
+        CarLifeDirect.stopInvites()
         CarLifePeerRecovery.forget()
         endTransition()
         intentional = true
@@ -98,6 +99,7 @@ internal object CarLifeSession {
     }
 
     fun releaseForCarPlay(): Boolean {
+        CarLifeDirect.stopInvites()
         CarLifePeerRecovery.forget()
         established = null
         arbiter.release()
@@ -260,6 +262,7 @@ internal object CarLifeSession {
                 if (previous != CarLifeTransport.USB) CarLifeLauncher.watchWireless()
                 if (previous == CarLifeTransport.WIFI_DIRECT && !suspended && !intentional) {
                     reconnectUntil = SystemClock.elapsedRealtime() + 60_000
+                    CarLifeDirect.recoverInvites()
                     CarLifeDirect.disconnected()
                     watchDirectReconnect(sdk)
                     Log.i("CarLifeDirect", "Wireless projection detached")
@@ -281,6 +284,7 @@ internal object CarLifeSession {
                     if (established == null) runCatching { sdk.javaClass.getMethod("stopConnect").invoke(sdk) }
                     return
                 }
+                CarLifeDirect.stopInvites()
                 if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established(sdk)
                 activate(transport)
                 PioneerCarLife.connected(transport)

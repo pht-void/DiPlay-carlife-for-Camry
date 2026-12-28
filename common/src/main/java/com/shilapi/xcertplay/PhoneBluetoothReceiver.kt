@@ -33,7 +33,10 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
             } else PhoneProfiles.Hint.UNKNOWN
         }.getOrDefault(PhoneProfiles.Hint.UNKNOWN)
         if (protocol == ProjectionMode.CARLIFE && intent.action == BluetoothDevice.ACTION_ACL_CONNECTED &&
-            hint == PhoneProfiles.Hint.ANDROID_NAME) CarLifeTiming.detected(address)
+            hint == PhoneProfiles.Hint.ANDROID_NAME) {
+            CarLifeTiming.detected(address)
+            if (DiPlayPreferences.autoConnect(context)) CarLifeDirect.bluetoothConnected(address)
+        }
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED ||
             !DiPlayPreferences.connectOnPhoneBluetooth(context) || CarPlayBackgroundSession.hasProjection() ||
             CarLifeLauncher.busy()) return
