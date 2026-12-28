@@ -34,6 +34,7 @@ internal object CarLifeDirect {
     private val retries = WeakHashMap<Any, RetryWindow>()
     private val invitations = CarLifeInvitePolicy()
     private val bluetoothDialer = CarLifeBluetoothDialer()
+    private val bluetoothProgress = CarLifeBluetoothProgress()
     @Volatile private var recoveringInvites = false
     private val programmatic = ThreadLocal<Boolean>()
     private val prefs get() = app.getSharedPreferences("carlife_direct", Context.MODE_PRIVATE)
@@ -132,6 +133,7 @@ internal object CarLifeDirect {
                 valid = { ticket == CarLifeSession.usbTicket() && invitationAllowed(owner, device) },
                 create = {
                     started = SystemClock.elapsedRealtime()
+                    bluetoothProgress.started(ticket, SystemClock.elapsedRealtime())
                     Log.i(TAG, "RFCOMM dial started")
                     device.createRfcommSocketToServiceRecord(uuid)
                 },
@@ -141,6 +143,7 @@ internal object CarLifeDirect {
             outcome = failure.javaClass.simpleName
             throw failure
         } finally {
+            if (started != null) bluetoothProgress.finished(ticket, SystemClock.elapsedRealtime(), outcome == "connected")
             started?.let { Log.i(TAG, "RFCOMM dial result=$outcome durationMs=${SystemClock.elapsedRealtime() - it}") }
         }
     }
@@ -184,6 +187,8 @@ internal object CarLifeDirect {
             attempt.startWatching()
         }
     }
+
+    fun bluetoothPending(ticket: Long) = bluetoothProgress.pending(ticket, SystemClock.elapsedRealtime())
 
     fun cancel() {
         if (Looper.myLooper() != Looper.getMainLooper()) {

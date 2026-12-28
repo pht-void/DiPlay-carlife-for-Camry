@@ -170,7 +170,7 @@ internal object CarLifeSession {
         val ticket = usbTicket() ?: return
         fun eligible() = ticket == usbTicket() && observed === sdk && arbiter.current() == null &&
             waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
-        fun busy() = CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio()
+        fun busy() = CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio() || CarLifeDirect.bluetoothPending(ticket)
         directRecovery.arm(
             eligible = ::eligible,
             negotiating = ::busy,
