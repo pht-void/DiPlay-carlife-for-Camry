@@ -439,6 +439,27 @@ def continue_bonded_discovery(code: str) -> str:
     return code[:end] + f"\n    if-eqz v3, {label}" + code[end:]
 
 
+def route_direct_datagram(root: Path) -> None:
+    path = root / "com/baidu/carlife/sdk/receiver/transport/instant/InstantConnectionSetup.smali"
+    source = path.read_text(encoding="utf-8")
+    owner = "Lcom/baidu/carlife/sdk/receiver/transport/instant/InstantConnectionSetup;"
+    manager = "Lcom/baidu/carlife/sdk/receiver/transport/instant/WifiDirectManager;"
+    channel = "Landroid/net/wifi/p2p/WifiP2pManager$Channel;"
+    bridge = "Lcom/shilapi/xcertplay/CarLifeDirectDatagram;"
+    marker = f"    iput-object v0, p0, {owner}->wifiDirectManager:{manager}\n"
+    connect = source.index(".method public final connect()V")
+    end = source.index(".end method", connect)
+    body = source[connect:end]
+    if body.count(marker) != 1 or bridge in source:
+        raise ValueError("Unexpected direct datagram lifecycle")
+    hook = f"    invoke-virtual {{v0}}, {manager}->diPlayChannel(){channel}\n    move-result-object v0\n    invoke-static {{p0, v0}}, {bridge}->start(Ljava/lang/Object;{channel})V\n"
+    source = source[:connect] + body.replace(marker, marker + hook) + source[end:]
+    marker = ".method public final terminate()V\n    .registers 2\n"
+    if source.count(marker) != 1:
+        raise ValueError("Unexpected direct datagram terminate method")
+    path.write_text(source.replace(marker, marker + f"    invoke-static {{p0}}, {bridge}->stop(Ljava/lang/Object;)V\n"), encoding="utf-8")
+
+
 def route_direct_invites(root: Path) -> None:
     bridge = "Lcom/shilapi/xcertplay/CarLifeDirect;"
     discovery = root / "com/baidu/carlife/sdk/receiver/transport/instant/BluetoothDeviceDiscover.smali"
@@ -614,6 +635,7 @@ def main() -> None:
         route_reconnect(root)
         route_direct(root)
         route_direct_cleanup(root)
+        route_direct_datagram(root)
         route_direct_invites(root)
         route_direct_ble(root)
         route_projection(root)

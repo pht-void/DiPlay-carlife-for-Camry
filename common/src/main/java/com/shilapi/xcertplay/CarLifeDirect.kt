@@ -43,6 +43,7 @@ internal object CarLifeDirect {
     fun install(context: Context) {
         app = context.applicationContext
         CarLifeBle.install(app)
+        CarLifeDirectDatagram.install(app)
     }
 
     @Synchronized fun startInvites(manual: Boolean) {
