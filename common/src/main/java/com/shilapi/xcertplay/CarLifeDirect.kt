@@ -34,6 +34,7 @@ internal object CarLifeDirect {
     private val retries = WeakHashMap<Any, RetryWindow>()
     private val invitations = CarLifeInvitePolicy()
     private val bluetoothDialer = CarLifeBluetoothDialer()
+    @Volatile private var recoveringInvites = false
     private val programmatic = ThreadLocal<Boolean>()
     private val prefs get() = app.getSharedPreferences("carlife_direct", Context.MODE_PRIVATE)
 
@@ -49,17 +50,22 @@ internal object CarLifeDirect {
     }
 
     @Synchronized fun startInvites(manual: Boolean) {
-        if (manual) retries.clear()
+        if (manual) {
+            retries.clear()
+            recoveringInvites = false
+        }
         invitations.start(manual)
         CarLifeBle.begin(manual)
     }
 
     fun stopInvites() {
+        recoveringInvites = false
         invitations.stop()
         CarLifeBle.stop()
     }
 
     fun recoverInvites() {
+        recoveringInvites = true
         invitations.recover(SystemClock.elapsedRealtime())
         CarLifeBle.begin()
     }
@@ -221,6 +227,7 @@ internal object CarLifeDirect {
     }
 
     fun established() {
+        recoveringInvites = false
         val attempt = current ?: return
         runCatching {
             val remote = attempt.socket.remoteDevice
@@ -277,7 +284,7 @@ internal object CarLifeDirect {
                     val filter = IntentFilter(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
                     ContextCompat.registerReceiver(app, peerChanges, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
                     listening = true
-                    fastPeer = CarLifeStartup.FastPeer()
+                    fastPeer = CarLifeStartup.FastPeer(allowInvite = !recoveringInvites)
                     main.postDelayed(endFastWindow, 15_000L)
                 }
             }.onFailure { Log.w(TAG, "Peer events unavailable", it) }

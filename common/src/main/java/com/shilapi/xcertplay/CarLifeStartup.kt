@@ -9,7 +9,7 @@ internal object CarLifeStartup {
         else -> 5_000L
     }
 
-    class FastPeer {
+    class FastPeer(private val allowInvite: Boolean = true) {
         private var availableSince: Long? = null
         private var tried = false
         private var blocked = false
@@ -19,6 +19,7 @@ internal object CarLifeStartup {
             if (!available) availableSince = null
             if (blocked || tried) return DirectAction.WAIT
             if (!available) return if (!refreshed && elapsed >= 4_000L) DirectAction.REFRESH else DirectAction.WAIT
+            if (!allowInvite) return DirectAction.WAIT
             val first = availableSince ?: elapsed.also { availableSince = it }
             if (elapsed < 3_000L || elapsed - first < 1_000L) return DirectAction.WAIT
             tried = true

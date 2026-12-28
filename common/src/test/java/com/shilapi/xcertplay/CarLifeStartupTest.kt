@@ -6,6 +6,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CarLifeStartupTest {
+    @Test fun recoveryLeavesGroupInitiationToPhoneBeforeLegacyFallback() {
+        val peer = CarLifeStartup.FastPeer(allowInvite = false)
+        assertEquals(DirectAction.WAIT, peer.action(0, true, false, false))
+        assertEquals(DirectAction.WAIT, peer.action(3000, true, false, false))
+        assertEquals(DirectAction.WAIT, peer.action(15_000, true, false, false))
+        assertEquals(DirectAction.REFRESH, peer.action(16_000, false, false, false))
+        assertEquals(DirectAction.WAIT, peer.action(22_500, true, false, true))
+        assertEquals(DirectAction.INVITE, CarLifeStartup.directAction(22_500, true, true))
+    }
+
     @Test fun fastPeerRequiresStablePresenceAndOnlyInvitesOnce() {
         val peer = CarLifeStartup.FastPeer()
         assertEquals(DirectAction.WAIT, peer.action(2800, true, false, false))
