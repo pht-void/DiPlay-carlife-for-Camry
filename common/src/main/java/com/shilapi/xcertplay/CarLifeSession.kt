@@ -15,8 +15,8 @@ internal object CarLifeSession {
     private val delays = longArrayOf(1000, 3000, 8000, 15000)
     private var pending: Runnable? = null
     private var attempts = 0
-    private var observed: Any? = null
-    private var established: CarLifeTransport? = null
+    @Volatile private var observed: Any? = null
+    @Volatile private var established: CarLifeTransport? = null
         set(value) {
             field = value
             main.post { CarLifeModeSwitch.refresh() }

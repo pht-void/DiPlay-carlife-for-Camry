@@ -485,6 +485,32 @@ def route_direct_invites(root: Path) -> None:
     selector.write_text(callback.replace(select, notify + select), encoding="utf-8")
 
 
+def route_direct_bluetooth(root: Path) -> None:
+    path = root / "com/baidu/carlife/sdk/receiver/transport/instant/BluetoothDeviceDiscover.smali"
+    source = path.read_text(encoding="utf-8")
+    marker = ".method private final connect(Landroid/bluetooth/BluetoothDevice;)Landroid/bluetooth/BluetoothSocket;"
+    if source.count(marker) != 1 or "->connectBluetooth(" in source:
+        raise ValueError("Unexpected CarLife RFCOMM connect method")
+    start = source.index(marker)
+    end = source.index(".end method", start) + len(".end method")
+    body = source[start:end]
+    if body.count("->allowInvite(") != 1 or body.count("->connect()V") != 1:
+        raise ValueError("Unexpected CarLife RFCOMM invitation routing")
+    uuid = re.search(r'const-string v0, "([0-9a-fA-F-]{36})"', body)
+    if uuid is None:
+        raise ValueError("Missing CarLife RFCOMM service UUID")
+    replacement = marker + f'''
+    .registers 3
+    const-string v0, "{uuid.group(1)}"
+    invoke-static {{v0}}, Ljava/util/UUID;->fromString(Ljava/lang/String;)Ljava/util/UUID;
+    move-result-object v0
+    invoke-static {{p0, p1, v0}}, Lcom/shilapi/xcertplay/CarLifeDirect;->connectBluetooth(Ljava/lang/Object;Landroid/bluetooth/BluetoothDevice;Ljava/util/UUID;)Landroid/bluetooth/BluetoothSocket;
+    move-result-object v0
+    return-object v0
+.end method'''
+    path.write_text(source[:start] + replacement + source[end:], encoding="utf-8")
+
+
 def route_direct_ble(root: Path) -> None:
     path = root / "m7/g.smali"
     source = path.read_text(encoding="utf-8")
@@ -637,6 +663,7 @@ def main() -> None:
         route_direct_cleanup(root)
         route_direct_datagram(root)
         route_direct_invites(root)
+        route_direct_bluetooth(root)
         route_direct_ble(root)
         route_projection(root)
         route_audio(root)

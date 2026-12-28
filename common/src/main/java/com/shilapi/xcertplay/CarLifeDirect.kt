@@ -20,6 +20,7 @@ import android.util.Log
 import androidx.annotation.Keep
 import androidx.core.content.ContextCompat
 import java.util.WeakHashMap
+import java.util.UUID
 
 @Keep
 @SuppressLint("MissingPermission")
@@ -32,6 +33,7 @@ internal object CarLifeDirect {
     private class RetryWindow(var count: Int = 0, var next: Long = 0)
     private val retries = WeakHashMap<Any, RetryWindow>()
     private val invitations = CarLifeInvitePolicy()
+    private val bluetoothDialer = CarLifeBluetoothDialer()
     private val programmatic = ThreadLocal<Boolean>()
     private val prefs get() = app.getSharedPreferences("carlife_direct", Context.MODE_PRIVATE)
 
@@ -94,18 +96,48 @@ internal object CarLifeDirect {
     }
 
     @JvmStatic fun allowInvite(owner: Any, device: BluetoothDevice): Boolean = runCatching {
-        if (!::app.isInitialized || CarLifeSession.usbTicket() == null || releasing != null ||
-            CarLifeSession.connected() || CarLifeSession.currentTransport() == CarLifeTransport.USB ||
-            CarPlayBackgroundSession.hasSession() || ProjectionMode.read(app) != ProjectionMode.CARLIFE ||
-            PioneerCarLife.managingHotspot() || CarLifeUsbAttachActivity.waitingForPermission() ||
-            CarLifeUsbRouter.carLifeUsbAttached(app) == true || !PioneerCarLife.accepts(device.address)) return false
-        if (!owner.javaClass.getDeclaredField("isReady").apply { isAccessible = true }.getBoolean(owner)) return false
+        if (!invitationAllowed(owner, device)) return false
         val known = prefs.getString("lastPhone", null) == device.address
         if (!known && device.bluetoothClass?.majorDeviceClass != BluetoothClass.Device.Major.PHONE) return false
         val attempt = invitations.take(SystemClock.elapsedRealtime(), known) ?: return false
         Log.i(TAG, "Bluetooth invitation attempt=$attempt")
         true
     }.getOrDefault(false)
+
+    private fun invitationAllowed(owner: Any, device: BluetoothDevice): Boolean = runCatching {
+        if (!::app.isInitialized || CarLifeSession.usbTicket() == null || releasing != null ||
+            CarLifeSession.connected() || CarLifeSession.currentTransport()?.let { it != CarLifeTransport.WIFI_DIRECT } == true ||
+            CarLifeSession.waitingWireless() != LifeWireless.DIRECT ||
+            CarPlayBackgroundSession.hasSession() || ProjectionMode.read(app) != ProjectionMode.CARLIFE ||
+            PioneerCarLife.managingHotspot() || CarLifeUsbAttachActivity.waitingForPermission() ||
+            CarLifeUsbRouter.carLifeUsbAttached(app) == true || !PioneerCarLife.accepts(device.address)) return false
+        if (!owner.javaClass.getDeclaredField("isReady").apply { isAccessible = true }.getBoolean(owner)) return false
+        if (owner.javaClass.getDeclaredField("connectedCommunicator").apply { isAccessible = true }.get(owner) != null) return false
+        true
+    }.getOrDefault(false)
+
+    @JvmStatic fun connectBluetooth(owner: Any, device: BluetoothDevice, uuid: UUID): BluetoothSocket? {
+        val ticket = CarLifeSession.usbTicket() ?: return null
+        var started: Long? = null
+        var outcome = "rejected"
+        try {
+            return bluetoothDialer.connect(
+                allowed = { ticket == CarLifeSession.usbTicket() && allowInvite(owner, device) },
+                valid = { ticket == CarLifeSession.usbTicket() && invitationAllowed(owner, device) },
+                create = {
+                    started = SystemClock.elapsedRealtime()
+                    Log.i(TAG, "RFCOMM dial started")
+                    device.createRfcommSocketToServiceRecord(uuid)
+                },
+                open = { socket -> socket.connect() },
+            ).also { outcome = if (it != null) "connected" else "discarded" }
+        } catch (failure: Exception) {
+            outcome = failure.javaClass.simpleName
+            throw failure
+        } finally {
+            started?.let { Log.i(TAG, "RFCOMM dial result=$outcome durationMs=${SystemClock.elapsedRealtime() - it}") }
+        }
+    }
 
     @JvmStatic @Synchronized fun retryBonded(owner: Any, device: BluetoothDevice): Boolean {
         val ticket = CarLifeSession.usbTicket() ?: return false
