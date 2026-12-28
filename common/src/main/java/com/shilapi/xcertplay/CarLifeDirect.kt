@@ -160,6 +160,8 @@ internal object CarLifeDirect {
 
     fun negotiating() = current?.negotiating() == true
 
+    fun datagramNegotiating(bluetoothEnded: Boolean) = current?.negotiating(bluetoothEnded) == true
+
     fun releasePending(sdk: Any): Boolean {
         val attempt = current ?: return false
         if (!attempt.requestedRadio()) return false
@@ -266,7 +268,7 @@ internal object CarLifeDirect {
 
         fun requestedRadio() = !formed && (fastRefresh || refreshed || invitedAddress != null)
 
-        fun negotiating() = active() || (formed && elapsed < 75_000L) ||
+        fun negotiating(bluetoothEnded: Boolean = false) = active() || (formed && !bluetoothEnded && elapsed < 75_000L) ||
             (invitedAddress != null && elapsed - inviteAt < 15_000L)
 
         private val handoff = CarLifeHandoff()

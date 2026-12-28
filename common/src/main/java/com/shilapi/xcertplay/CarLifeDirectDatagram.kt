@@ -22,6 +22,7 @@ import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 @Keep
@@ -68,6 +69,22 @@ internal object CarLifeDirectDatagram {
         }.getOrDefault(false)
     }
 
+    internal class BluetoothProgress(private val owner: Any) {
+        @Volatile private var wasActive = false
+
+        fun ended(): Boolean = runCatching {
+            val processing = owner.javaClass.getDeclaredField("isProcessing").apply { isAccessible = true }
+                .get(owner) as AtomicBoolean
+            if (processing.get()) {
+                wasActive = true
+                false
+            } else {
+                val communicator = owner.javaClass.getDeclaredField("communicator").apply { isAccessible = true }
+                wasActive && communicator.get(owner) == null && !processing.get()
+            }
+        }.getOrDefault(false)
+    }
+
     private class Listener(
         val owner: Any,
         val channel: WifiP2pManager.Channel,
@@ -84,6 +101,7 @@ internal object CarLifeDirectDatagram {
         private var snapshotState: String? = null
         private var querySerial = 0L
         private var queryUntil = 0L
+        private val bluetooth = BluetoothProgress(owner)
         private val changes = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (!eligible()) return
@@ -120,6 +138,7 @@ internal object CarLifeDirectDatagram {
 
         override fun run() {
             if (!eligible()) return close()
+            bluetooth.ended()
             main.removeCallbacks(this)
             main.postDelayed(this, 1000L)
             val now = SystemClock.elapsedRealtime()
@@ -195,18 +214,26 @@ internal object CarLifeDirectDatagram {
                         val payload = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
                         if (!accepts(local, prefix, packet.address, peerName, payload)) continue
                         val allowed = FutureTask {
-                            eligible() && socket === receiver && SystemClock.elapsedRealtime() < validUntil &&
-                                CarLifeSession.idle() && !CarLifeDirect.negotiating()
+                            when {
+                                !eligible() || socket !== receiver || SystemClock.elapsedRealtime() >= validUntil ||
+                                    !CarLifeSession.idle() -> 0
+                                !CarLifeDirect.negotiating() -> 1
+                                bluetooth.ended() && !CarLifeDirect.datagramNegotiating(bluetoothEnded = true) -> 2
+                                else -> 0
+                            }
                         }
                         main.post(allowed)
-                        val ready = runCatching { allowed.get(1500L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+                        val ready = runCatching { allowed.get(1500L, TimeUnit.MILLISECONDS) }.getOrDefault(0)
                         allowed.cancel(false)
-                        if (!ready || closed || current !== this || socket !== receiver ||
+                        if (ready == 0 || closed || current !== this || socket !== receiver ||
                             ticket != CarLifeSession.usbTicket() || SystemClock.elapsedRealtime() >= validUntil) continue
+                        if (!eligible() || !CarLifeSession.idle()) continue
+                        if (ready == 2 && !bluetooth.ended()) continue
                         lastAttempt = SystemClock.elapsedRealtime()
                         runCatching {
                             val callback = owner.javaClass.getDeclaredField("callback").apply { isAccessible = true }.get(owner)
                             val method = callback.javaClass.getMethod("onDeviceConnected", String::class.java).apply { isAccessible = true }
+                            if (ready == 2) Log.i("CarLifeDirect", "Bluetooth processing ended; resuming validated P2P discovery")
                             Log.i("CarLifeDirect", "P2P phone datagram accepted; using existing direct connector")
                             CarLifeTiming.mark("phone_datagram")
                             method.invoke(callback, packet.address.hostAddress)
