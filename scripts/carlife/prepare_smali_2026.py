@@ -318,6 +318,45 @@ def route_direct(root: Path) -> None:
         path.write_text(source, encoding="utf-8")
 
 
+def continue_bonded_discovery(code: str) -> str:
+    call = "invoke-direct {p0, v9}, Lcom/baidu/carlife/sdk/receiver/transport/instant/BluetoothDeviceDiscover;->connect("
+    if code.count(call) != 1:
+        raise ValueError("Unexpected CarLife bonded device connect call")
+    index = code.index(call)
+    loop = code.rindex("    :goto_", 0, index)
+    label = code[loop:code.index("\n", loop)].strip()
+    if "invoke-interface {v0}, Ljava/util/Iterator;->hasNext()Z" not in code[loop:index]:
+        raise ValueError("Unexpected CarLife bonded device iterator")
+    result = "    move-result-object v3"
+    end = code.index(result, index) + len(result)
+    return code[:end] + f"\n    if-eqz v3, {label}" + code[end:]
+
+
+def route_direct_invites(root: Path) -> None:
+    bridge = "Lcom/shilapi/xcertplay/CarLifeDirect;"
+    discovery = root / "com/baidu/carlife/sdk/receiver/transport/instant/BluetoothDeviceDiscover.smali"
+    selector = root / "m7/l.smali"
+    connect = ".method private final connect(Landroid/bluetooth/BluetoothDevice;)Landroid/bluetooth/BluetoothSocket;\n    .registers 3"
+    select = "    invoke-interface {v0, v4}, Lcom/baidu/carlife/sdk/receiver/CarLifeReceiver;->setConnectType(I)V"
+    code = discovery.read_text(encoding="utf-8")
+    callback = selector.read_text(encoding="utf-8")
+    if code.count(connect) != 1 or "->allowInvite(" in code:
+        raise ValueError("Unexpected CarLife Bluetooth connect entry")
+    if callback.count(select) != 1 or "->selected(I)V" in callback:
+        raise ValueError("Unexpected CarLife mode selection callback")
+    guard = f"""
+    invoke-static {{p0, p1}}, {bridge}->allowInvite(Ljava/lang/Object;Landroid/bluetooth/BluetoothDevice;)Z
+    move-result v0
+    if-nez v0, :diplay_invite
+    const/4 v0, 0x0
+    return-object v0
+    :diplay_invite"""
+    notify = f"    invoke-static {{v4}}, {bridge}->selected(I)V\n"
+    code = continue_bonded_discovery(code)
+    discovery.write_text(code.replace(connect, connect + guard), encoding="utf-8")
+    selector.write_text(callback.replace(select, notify + select), encoding="utf-8")
+
+
 def route_projection(root: Path) -> None:
     decoder = root / "f8/d.smali"
     source = decoder.read_text(encoding="utf-8")
@@ -451,6 +490,7 @@ def main() -> None:
         fix_usb_session(root)
         route_reconnect(root)
         route_direct(root)
+        route_direct_invites(root)
         route_projection(root)
         route_audio(root)
         route_navigation(root)
