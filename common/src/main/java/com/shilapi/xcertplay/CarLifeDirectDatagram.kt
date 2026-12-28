@@ -1,7 +1,10 @@
 package com.shilapi.xcertplay
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.wifi.p2p.WifiP2pManager
 import android.net.wifi.p2p.WifiP2pDevice
 import android.os.Handler
@@ -9,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.Keep
+import androidx.core.content.ContextCompat
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -40,7 +44,7 @@ internal object CarLifeDirectDatagram {
             val manager = app.getSystemService(WifiP2pManager::class.java) ?: return@post
             val listener = Listener(owner, channel, manager, ticket)
             current = listener
-            listener.run()
+            listener.start()
         }
     }
 
@@ -76,6 +80,28 @@ internal object CarLifeDirectDatagram {
         private var address: InetAddress? = null
         private var peer: String? = null
         private var nextDiscovery = SystemClock.elapsedRealtime() + 30_000L
+        private var listening = false
+        private var snapshotState: String? = null
+        private var querySerial = 0L
+        private var queryUntil = 0L
+        private val changes = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (!eligible()) return
+                main.removeCallbacks(this@Listener)
+                main.post(this@Listener)
+            }
+        }
+
+        fun start() {
+            runCatching {
+                val filter = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION).apply {
+                    addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
+                }
+                ContextCompat.registerReceiver(app, changes, filter, ContextCompat.RECEIVER_EXPORTED)
+                listening = true
+            }.onFailure { Log.w("CarLifeDirect", "P2P datagram events unavailable; using polling", it) }
+            run()
+        }
 
         private fun eligible() = !closed && current === this && ticket == CarLifeSession.usbTicket() &&
             CarLifeSession.waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
@@ -84,20 +110,36 @@ internal object CarLifeDirectDatagram {
             closed = true
             validUntil = 0L
             main.removeCallbacks(this)
+            if (listening) {
+                listening = false
+                runCatching { app.unregisterReceiver(changes) }
+            }
             socket?.close()
             socket = null
         }
 
         override fun run() {
             if (!eligible()) return close()
+            main.removeCallbacks(this)
             main.postDelayed(this, 1000L)
+            val now = SystemClock.elapsedRealtime()
+            if (now < queryUntil) return
+            val serial = ++querySerial
+            queryUntil = now + 2000L
             runCatching {
                 manager.requestGroupInfo(channel) { group ->
-                    if (!eligible()) return@requestGroupInfo
+                    if (serial != querySerial || !eligible()) return@requestGroupInfo
+                    queryUntil = 0L
                     val client = group?.clientList?.singleOrNull()
                     val network = group?.`interface`?.let { NetworkInterface.getByName(it) }
                     val local = network?.interfaceAddresses?.singleOrNull { it.address is Inet4Address }
                     val peerName = client?.deviceName
+                    val state = "owner=${group?.isGroupOwner} clients=${group?.clientList?.size ?: 0} " +
+                        "interface=${network != null} ipv4=${local != null} peerName=${!peerName.isNullOrBlank()}"
+                    if (snapshotState != state) {
+                        snapshotState = state
+                        Log.i("CarLifeDirect", "P2P datagram readiness $state")
+                    }
                     if (group?.isGroupOwner != true || client == null || local == null || peerName.isNullOrBlank()) {
                         validUntil = 0L
                         if (group == null) renewDiscovery()
@@ -112,7 +154,12 @@ internal object CarLifeDirectDatagram {
                     validUntil = SystemClock.elapsedRealtime() + 2500L
                     if (socket == null) listen(local.address, local.networkPrefixLength.toInt(), peerName)
                 }
-            }.onFailure { validUntil = 0L }
+            }.onFailure {
+                if (serial == querySerial) {
+                    queryUntil = 0L
+                    validUntil = 0L
+                }
+            }
         }
 
         private fun renewDiscovery() {
@@ -147,7 +194,6 @@ internal object CarLifeDirectDatagram {
                         if (now >= validUntil || now - lastAttempt < 5000L) continue
                         val payload = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
                         if (!accepts(local, prefix, packet.address, peerName, payload)) continue
-                        lastAttempt = now
                         val allowed = FutureTask {
                             eligible() && socket === receiver && SystemClock.elapsedRealtime() < validUntil &&
                                 CarLifeSession.idle() && !CarLifeDirect.negotiating()
@@ -157,6 +203,7 @@ internal object CarLifeDirectDatagram {
                         allowed.cancel(false)
                         if (!ready || closed || current !== this || socket !== receiver ||
                             ticket != CarLifeSession.usbTicket() || SystemClock.elapsedRealtime() >= validUntil) continue
+                        lastAttempt = SystemClock.elapsedRealtime()
                         runCatching {
                             val callback = owner.javaClass.getDeclaredField("callback").apply { isAccessible = true }.get(owner)
                             val method = callback.javaClass.getMethod("onDeviceConnected", String::class.java).apply { isAccessible = true }
