@@ -3,6 +3,7 @@ package com.shilapi.xcertplay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.WifiP2pDevice
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -74,6 +75,7 @@ internal object CarLifeDirectDatagram {
         @Volatile private var closed = false
         private var address: InetAddress? = null
         private var peer: String? = null
+        private var nextDiscovery = SystemClock.elapsedRealtime() + 30_000L
 
         private fun eligible() = !closed && current === this && ticket == CarLifeSession.usbTicket() &&
             CarLifeSession.waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
@@ -98,6 +100,7 @@ internal object CarLifeDirectDatagram {
                     val peerName = client?.deviceName
                     if (group?.isGroupOwner != true || client == null || local == null || peerName.isNullOrBlank()) {
                         validUntil = 0L
+                        if (group == null) renewDiscovery()
                         return@requestGroupInfo
                     }
                     if (socket != null && (address != local.address || peer != peerName)) {
@@ -110,6 +113,20 @@ internal object CarLifeDirectDatagram {
                     if (socket == null) listen(local.address, local.networkPrefixLength.toInt(), peerName)
                 }
             }.onFailure { validUntil = 0L }
+        }
+
+        private fun renewDiscovery() {
+            if (SystemClock.elapsedRealtime() < nextDiscovery || CarLifeDirect.negotiating()) return
+            nextDiscovery = SystemClock.elapsedRealtime() + 30_000L
+            manager.requestPeers(channel) { peers ->
+                if (!eligible() || CarLifeDirect.negotiating() || peers.deviceList.any {
+                    it.status == WifiP2pDevice.INVITED || it.status == WifiP2pDevice.CONNECTED
+                }) return@requestPeers
+                manager.discoverPeers(channel, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() { Log.i("CarLifeDirect", "Renewed idle direct peer discovery") }
+                    override fun onFailure(reason: Int) { Log.i("CarLifeDirect", "Direct discovery deferred reason=$reason") }
+                })
+            }
         }
 
         private fun listen(local: InetAddress, prefix: Int, peerName: String) {
