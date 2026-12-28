@@ -249,6 +249,7 @@ internal object CarLifeSession {
     private fun changed(sdk: Any, event: String) {
         when (event) {
             "onConnectionAttached" -> {
+                CarLifeBle.stop()
                 CarLifePeerRecovery.cancel()
                 directRecovery.cancel()
                 CarLifeTiming.mark("attached")

@@ -233,6 +233,7 @@ class CarLifeUsbRouter : BroadcastReceiver() {
 
         fun openAndroid(context: Context, device: UsbDevice) {
             if (ProjectionMode.read(context) != ProjectionMode.CARLIFE) return
+            CarLifeBle.stop()
             if (CarLifeUsbAttachActivity.scannerOwns(device)) {
                 Log.i(TAG, "Scanner owns accessory, skipping duplicate launch "+device.deviceName)
                 return

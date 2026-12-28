@@ -43,16 +43,24 @@ internal object CarLifeDirect {
 
     fun install(context: Context) {
         app = context.applicationContext
+        CarLifeBle.install(app)
     }
 
     @Synchronized fun startInvites(manual: Boolean) {
         if (manual) retries.clear()
         invitations.start(manual)
+        CarLifeBle.begin(manual)
     }
 
-    fun stopInvites() = invitations.stop()
+    fun stopInvites() {
+        invitations.stop()
+        CarLifeBle.stop()
+    }
 
-    fun recoverInvites() = invitations.recover(SystemClock.elapsedRealtime())
+    fun recoverInvites() {
+        invitations.recover(SystemClock.elapsedRealtime())
+        CarLifeBle.begin()
+    }
 
     @Synchronized fun bluetoothConnected(address: String) {
         if (!::app.isInitialized || CarLifeSession.usbTicket() == null || CarLifeSession.connected()) return
