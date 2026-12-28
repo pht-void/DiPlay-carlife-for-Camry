@@ -12,7 +12,6 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
-import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Handler
 import android.os.Looper
@@ -82,9 +81,14 @@ internal object CarLifeDirect {
     @JvmStatic fun selected(type: Int) {
         if (programmatic.get() == true || !::app.isInitialized || !CarLifeSession.allowed() ||
             CarLifeSession.connected() || ProjectionMode.read(app) != ProjectionMode.CARLIFE) return
-        if (type != 9) return stopInvites()
+        if (type != 9 && type != 5) return stopInvites()
         if (CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(app) == true) return
+        val mode = if (type == 9) LifeWireless.DIRECT else LifeWireless.HOTSPOT
+        ProjectionMode.saveWireless(app, mode)
+        PioneerCarLife.stop()
         CarLifeSession.activate()
+        CarLifeSession.selectWireless(mode)
+        if (mode == LifeWireless.HOTSPOT) return stopInvites()
         startInvites(manual = true)
     }
 
@@ -155,13 +159,6 @@ internal object CarLifeDirect {
 
     fun negotiating() = current?.negotiating() == true
 
-    fun knownGroup(group: WifiP2pGroup): Boolean {
-        val last = prefs.getString("lastPhone", null) ?: return false
-        val known = prefs.getString(last, null) ?: return false
-        val peer = if (group.isGroupOwner) group.clientList.singleOrNull() else group.owner
-        return validAddress(known) && known.equals(peer?.deviceAddress, ignoreCase = true)
-    }
-
     fun releasePending(sdk: Any): Boolean {
         val attempt = current ?: return false
         if (!attempt.requestedRadio()) return false
@@ -188,9 +185,8 @@ internal object CarLifeDirect {
         return true
     }
 
-    fun established(sdk: Any) {
+    fun established() {
         val attempt = current ?: return
-        CarLifePeerRecovery.remember(sdk, attempt.manager, attempt.channel)
         runCatching {
             val remote = attempt.socket.remoteDevice
             if (remote.bondState != BluetoothDevice.BOND_BONDED) return

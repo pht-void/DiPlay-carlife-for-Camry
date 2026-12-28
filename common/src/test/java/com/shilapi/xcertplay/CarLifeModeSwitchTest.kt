@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 class CarLifeModeSwitchTest {
     @Test fun usbDoesNotReplaceWirelessHistoryOrOverrideManualChoice() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
-        check(ProjectionMode.wireless(context) == LifeWireless.SMART)
+        check(ProjectionMode.wireless(context) == LifeWireless.DIRECT)
         ProjectionMode.remember(context, CarLifeTransport.WIFI_HOTSPOT)
         ProjectionMode.remember(context, CarLifeTransport.USB)
         check(ProjectionMode.lastWireless(context) == LifeWireless.HOTSPOT)
@@ -25,6 +25,24 @@ class CarLifeModeSwitchTest {
         ProjectionMode.remember(context, CarLifeTransport.WIFI_DIRECT)
         check(ProjectionMode.lastWireless(context) == LifeWireless.DIRECT)
         check(ProjectionMode.wireless(context) == LifeWireless.HOTSPOT)
+    }
+
+    @Test fun legacySmartChoiceMigratesOnlyOnce() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("projection_mode", 0)
+        prefs.edit().putString("wireless", "SMART").putString("last_wireless", "HOTSPOT").apply()
+        check(ProjectionMode.wireless(context) == LifeWireless.HOTSPOT)
+        ProjectionMode.remember(context, CarLifeTransport.WIFI_DIRECT)
+        check(ProjectionMode.wireless(context) == LifeWireless.HOTSPOT)
+        check(prefs.getString("wireless", null) == "HOTSPOT")
+    }
+
+    @Test fun missingOrInvalidHistoryDefaultsToDirect() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("projection_mode", 0)
+        prefs.edit().putString("wireless", "SMART").putString("last_wireless", "USB").apply()
+        check(ProjectionMode.wireless(context) == LifeWireless.DIRECT)
+        check(prefs.getString("wireless", null) == "DIRECT")
     }
 
     @Test fun waitingButtonIsUniqueAndRequestIsOneShot() {

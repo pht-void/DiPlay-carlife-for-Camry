@@ -27,15 +27,10 @@ internal object CarLifeTiming {
             ?.takeIf { it >= 0 }?.let { "wifi_$it" }
     }.getOrNull()
 
-    fun knownHotspotNetwork(context: Context): Boolean {
-        val key = network(context) ?: return false
-        return history(context).getString(key, null) == LifeWireless.HOTSPOT.name
-    }
-
     fun previous(context: Context, address: String? = null): LifeWireless? {
         val key = address ?: recent() ?: network(context)
         val value = key?.let { history(context).getString(it, null) }
-        return LifeWireless.entries.firstOrNull { it != LifeWireless.SMART && it.name == value }
+        return LifeWireless.entries.firstOrNull { it.name == value }
             ?: ProjectionMode.lastWireless(context)
     }
 

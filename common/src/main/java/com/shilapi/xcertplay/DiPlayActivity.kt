@@ -1081,7 +1081,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         content.addView(button(getString(R.string.open_carlife), true) {
             CarLifeLauncher.startSelected(this, automatic = false)
         }, matchButton(16, 62))
-        val options = listOf(R.string.life_direct, R.string.life_hotspot, R.string.life_smart)
+        val options = listOf(R.string.life_direct, R.string.life_hotspot)
         LifeWireless.entries.forEach { mode ->
             content.addView(button(getString(options[mode.ordinal]), ProjectionMode.wireless(this) == mode) {
                 ProjectionMode.saveWireless(this, mode)

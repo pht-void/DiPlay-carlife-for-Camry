@@ -12,7 +12,7 @@ import java.lang.reflect.Proxy
 internal object CarLifeSession {
     private val main = Handler(Looper.getMainLooper())
     private val directRecovery = CarLifeDirectRecovery(main)
-    private val delays = longArrayOf(1000, 3000, 7000, 15000)
+    private val delays = longArrayOf(1000, 3000, 8000, 15000)
     private var pending: Runnable? = null
     private var attempts = 0
     private var observed: Any? = null
@@ -67,10 +67,13 @@ internal object CarLifeSession {
         }.getOrDefault(false)
     }
     fun claim(transport: CarLifeTransport): Boolean = arbiter.claim(transport)
+    fun selectWireless(mode: LifeWireless) {
+        val transport = if (mode == LifeWireless.DIRECT) CarLifeTransport.WIFI_DIRECT else CarLifeTransport.WIFI_HOTSPOT
+        arbiter.acceptSdkRoute(transport, locked = connected(), confirmed = true)
+    }
     fun releaseClaim(transport: CarLifeTransport) = arbiter.release(transport)
 
     private fun cancel() {
-        CarLifePeerRecovery.cancel()
         directRecovery.cancel()
         reconnectUntil = 0L
         generation++
@@ -82,7 +85,6 @@ internal object CarLifeSession {
 
     @JvmStatic fun manualDisconnect() {
         CarLifeDirect.stopInvites()
-        CarLifePeerRecovery.forget()
         endTransition()
         intentional = true
         PioneerCarLife.stop()
@@ -91,8 +93,7 @@ internal object CarLifeSession {
         arbiter.release()
     }
 
-    fun activate(transport: CarLifeTransport? = null) {
-        if (transport != CarLifeTransport.WIFI_DIRECT) CarLifePeerRecovery.forget()
+    fun activate() {
         cancel()
         intentional = false
         suspended = false
@@ -100,7 +101,6 @@ internal object CarLifeSession {
 
     fun releaseForCarPlay(): Boolean {
         CarLifeDirect.stopInvites()
-        CarLifePeerRecovery.forget()
         established = null
         arbiter.release()
         if (suspended && stopped) return true
@@ -149,6 +149,8 @@ internal object CarLifeSession {
                     schedule(reconnect)
                     return@Runnable
                 }
+                if (waitingWireless() == LifeWireless.DIRECT &&
+                    (CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio())) return@Runnable
                 attempts++
                 runCatching {
                     if (sdk.javaClass.getMethod("isAttached").invoke(sdk) == false) {
@@ -166,27 +168,20 @@ internal object CarLifeSession {
 
     private fun watchDirectReconnect(sdk: Any) {
         val ticket = usbTicket() ?: return
-        val started = SystemClock.elapsedRealtime()
-        fun eligible(owner: Long) = owner == usbTicket() && observed === sdk && arbiter.current() == null &&
+        fun eligible() = ticket == usbTicket() && observed === sdk && arbiter.current() == null &&
             waitingWireless() == LifeWireless.DIRECT && CarLifeLauncher.directRecoveryAllowed()
         fun busy() = CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio()
-        fun watchPeer(owner: Long) = CarLifePeerRecovery.schedule(sdk, started) {
-            eligible(owner) && !CarLifeDirect.releasingRadio()
-        }
-        watchPeer(ticket)
         directRecovery.arm(
-            eligible = { eligible(ticket) },
-            negotiating = { busy() || CarLifePeerRecovery.waiting() },
+            eligible = ::eligible,
+            negotiating = ::busy,
         ) {
             CarLifeTiming.mark("rebuild_direct")
             cancel()
             protectTransition()
             reconnectUntil = SystemClock.elapsedRealtime() + 45_000L
             CarLifeDirect.disconnected()
-            val rebuilt = usbTicket() ?: return@arm
             runCatching {
                 sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 9)
-                if (eligible(rebuilt)) watchPeer(rebuilt)
             }.onFailure { Log.w("CarLifeSession", "Direct transport rebuild failed", it) }
         }
     }
@@ -250,7 +245,6 @@ internal object CarLifeSession {
         when (event) {
             "onConnectionAttached" -> {
                 CarLifeBle.stop()
-                CarLifePeerRecovery.cancel()
                 directRecovery.cancel()
                 CarLifeTiming.mark("attached")
             }
@@ -260,7 +254,6 @@ internal object CarLifeSession {
                 arbiter.release(previous)
                 if (!suspended && !intentional) CarLifeTiming.begin(previous)
                 PioneerCarLife.detached(previous)
-                if (previous != CarLifeTransport.USB) CarLifeLauncher.watchWireless()
                 if (previous == CarLifeTransport.WIFI_DIRECT && !suspended && !intentional) {
                     reconnectUntil = SystemClock.elapsedRealtime() + 60_000
                     CarLifeDirect.recoverInvites()
@@ -286,8 +279,8 @@ internal object CarLifeSession {
                     return
                 }
                 CarLifeDirect.stopInvites()
-                if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established(sdk)
-                activate(transport)
+                if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established()
+                activate()
                 PioneerCarLife.connected(transport)
                 if (transport == CarLifeTransport.WIFI_HOTSPOT) verifyHotspotForeground(sdk)
                 if (transport == established) return

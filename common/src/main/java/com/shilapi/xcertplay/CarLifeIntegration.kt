@@ -6,17 +6,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.content.Context
-import android.content.BroadcastReceiver
-import android.content.IntentFilter
 import android.content.ContextWrapper
 import android.content.Intent
-import android.net.wifi.p2p.WifiP2pGroup
-import android.net.wifi.p2p.WifiP2pManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import androidx.core.content.ContextCompat
-import androidx.core.content.IntentCompat
 import com.shilapi.xcertplay.network.CarHotspotStatus
 import java.lang.ref.WeakReference
 
@@ -111,99 +105,24 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     }
 
     private var resumedActivity: WeakReference<Activity>? = null
-    private val wirelessPlan = CarLifeWirelessPlan()
-    private val checkWireless = Runnable { checkWaitingRoute() }
-    private var listening = false
-    private const val AP_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
-    private val directGroup = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (!listening || isInitialStickyBroadcast || PioneerCarLife.preparing()) return
-            if (intent.action == AP_CHANGED) {
-                main.removeCallbacks(checkWireless)
-                main.postDelayed(checkWireless, 200L)
-                return
-            }
-            if (CarLifeSession.waitingWireless() != LifeWireless.HOTSPOT) return
-            val group = IntentCompat.getParcelableExtra(intent, WifiP2pManager.EXTRA_WIFI_P2P_GROUP,
-                WifiP2pGroup::class.java) ?: return
-            if (CarLifeDirect.knownGroup(group)) handoff(LifeWireless.DIRECT)
-        }
-    }
-
-    private fun stopWatching() {
-        main.removeCallbacks(checkWireless)
-        wirelessPlan.reset()
-        if (listening) {
-            app.unregisterReceiver(directGroup)
-            listening = false
-        }
-    }
 
     fun established(transport: CarLifeTransport) {
-        stopWatching()
         if (::app.isInitialized) {
             ProjectionMode.remember(app, transport)
             CarLifeTiming.finish(app, transport)
         }
     }
 
-    fun watchWireless() {
-        stopWatching()
-        if (foreground && !CarLifeSession.connected() && CarLifeSession.currentTransport() != CarLifeTransport.USB &&
-            ProjectionMode.wireless(app) == LifeWireless.SMART) {
-            runCatching {
-                ContextCompat.registerReceiver(app, directGroup,
-                    IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION).apply { addAction(AP_CHANGED) },
-                    ContextCompat.RECEIVER_NOT_EXPORTED)
-                listening = true
-            }.onFailure { Log.w("CarLifeRuntime", "P2P group events unavailable", it) }
-            main.postDelayed(checkWireless, 400L)
-        }
-    }
-
-    private fun checkWaitingRoute() {
-        if (!foreground || releasing || launching || CarLifeSession.connected() || CarLifeSession.usbTicket() == null ||
-            ProjectionMode.read(app) != ProjectionMode.CARLIFE || ProjectionMode.wireless(app) != LifeWireless.SMART ||
-            CarPlayBackgroundSession.hasProjection() || CarLifeSession.currentTransport() == CarLifeTransport.USB) return
-        val active = CarLifeSession.waitingWireless()
-        val next = if (active == null || !projectionFocused() || PioneerCarLife.preparing()) {
-            wirelessPlan.reset()
-            null
-        } else {
-            val busy = CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(app) != false ||
-                CarLifeDirect.releasingRadio() || active == LifeWireless.DIRECT && CarLifeDirect.negotiating()
-            wirelessPlan.next(active, CarHotspotStatus.isEnabled(app), CarLifeTiming.knownHotspotNetwork(app),
-                busy || PioneerCarLife.managingHotspot())
-        }
-        if (next == null || next == LifeWireless.DIRECT && !supportsDirect(app)) {
-            main.postDelayed(checkWireless, 1000L)
-            return
-        }
-        handoff(next)
-    }
-
     fun hotspotFailed() {
-        if (CarLifeSession.currentTransport() == CarLifeTransport.WIFI_HOTSPOT) handoff(LifeWireless.DIRECT)
-    }
-
-    private fun handoff(next: LifeWireless) {
-        if (!projectionFocused() || releasing || CarLifeSession.usbTicket() == null || !CarLifeSession.idle() ||
-            CarLifeSession.currentTransport() == CarLifeTransport.USB || CarLifeDirect.releasingRadio() ||
-            CarLifeSession.connected() || CarLifeDirect.negotiating() || CarLifeUsbAttachActivity.waitingForPermission() ||
-            CarLifeUsbRouter.carLifeUsbAttached(app) != false || CarPlayBackgroundSession.hasProjection() ||
-            ProjectionMode.read(app) != ProjectionMode.CARLIFE || ProjectionMode.wireless(app) != LifeWireless.SMART) {
-            watchWireless()
-            return
-        }
-        WirelessPhoneRouter.record("Wireless route signal: handoff to $next")
-        CarLifeTiming.mark("handoff_to_$next")
-        releaseThen(wirelessChange = true, failed = { WirelessPhoneRouter.record("Wireless release not confirmed") }) {
-            if (CarLifeUsbRouter.startupRoute(app) == CarLifeUsbMatcher.Result.CARLIFE) return@releaseThen
-            if (foreground && ProjectionMode.read(app) == ProjectionMode.CARLIFE) {
-                val selected = ProjectionMode.wireless(app)
-                routeWireless(app, if (selected == LifeWireless.SMART) next else selected, automatic = false)
+        val ticket = CarLifeSession.usbTicket() ?: return
+        if (CarLifeSession.currentTransport() != CarLifeTransport.WIFI_HOTSPOT) return
+        CarLifeSession.releaseClaim(CarLifeTransport.WIFI_HOTSPOT)
+        main.postDelayed({
+            if (ticket == CarLifeSession.usbTicket() && foreground && CarLifeSession.idle() &&
+                CarLifeSession.currentTransport() == null && ProjectionMode.wireless(app) == LifeWireless.HOTSPOT) {
+                startSelected(app)
             }
-        }
+        }, 15_000L)
     }
 
     fun projectionFocused() = resumedActivity?.get()?.hasWindowFocus() == true
@@ -221,7 +140,6 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
 
     fun switchToCarPlay(): Boolean {
         if (!::app.isInitialized) return true
-        stopWatching()
         launchGeneration++
         releasing = false
         launching = false
@@ -297,12 +215,12 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         if (!automatic && CarLifeSession.currentTransport() != null) {
             val selected = ProjectionMode.wireless(context)
             val waiting = CarLifeSession.waitingWireless()
-            if (waiting == LifeWireless.DIRECT && selected != LifeWireless.HOTSPOT &&
+            if (waiting == LifeWireless.DIRECT && selected == LifeWireless.DIRECT &&
                 !CarLifeDirect.negotiating() && !CarLifeUsbAttachActivity.waitingForPermission()) {
                 CarLifeDirect.startInvites(manual = true)
             }
             if (CarLifeDirect.negotiating() || CarLifeUsbAttachActivity.waitingForPermission() ||
-                (waiting != null && (selected == LifeWireless.SMART || selected == waiting))) {
+                selected == waiting) {
                 return showProjection()
             }
             releaseThen(wirelessChange = true) { startSelected(context, automatic = false) }
@@ -311,34 +229,26 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         routeWireless(context.applicationContext, ProjectionMode.wireless(context), automatic)
     }
 
-    private fun supportsDirect(context: Context) =
-        context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WIFI_DIRECT) &&
-            context.getSystemService(WifiP2pManager::class.java) != null
-
     private fun routeWireless(app: Context, choice: LifeWireless, automatic: Boolean) {
-        val selected = ProjectionMode.wireless(app)
-        val hotspotOn = CarHotspotStatus.isEnabled(app) == true
+        if (choice == LifeWireless.DIRECT) {
+            open(app, direct = true, automatic = automatic)
+            return
+        }
         val pioneer = com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() &&
             com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesModel() &&
             AirPlayPersistence.loadWirelessHotspotMode(app) ==
                 com.shilapi.xcertplay.orchestration.WirelessHotspotMode.PIONEER_VEHICLE
-        val supportsDirect = supportsDirect(app)
-        if (choice == LifeWireless.DIRECT || !pioneer || hotspotOn) {
-            val last = if (choice == LifeWireless.SMART) CarLifeTiming.previous(app) else null
-            val hotspot = CarLifeWirelessPlan.first(choice, last, hotspotOn, supportsDirect) == LifeWireless.HOTSPOT
-            open(app, direct = !hotspot, hotspot = hotspot, automatic = automatic)
+        if (!pioneer || CarHotspotStatus.isEnabled(app) == true) {
+            open(app, hotspot = true, automatic = automatic)
             return
         }
         val token = ++launchGeneration
         Thread({
             val phone = runCatching { WirelessPhoneRouter.connectedNow(app).singleOrNull() }
                 .getOrNull()?.takeIf { it.hint == PhoneProfiles.Hint.ANDROID_NAME }
-            val direct = supportsDirect && (phone == null || runCatching { WirelessPhoneRouter.directAvailable(app, phone) }.getOrDefault(false))
-            val last = CarLifeTiming.previous(app, phone?.address)
-            val hotspot = CarLifeWirelessPlan.first(choice, last, hotspotOn, direct) == LifeWireless.HOTSPOT
             main.post {
-                if (token == launchGeneration && ProjectionMode.wireless(app) == selected && !CarLifeSession.connected()) {
-                    open(app, direct = !hotspot, hotspot = hotspot, pioneerPhone = phone?.address, automatic = automatic)
+                if (token == launchGeneration && ProjectionMode.wireless(app) == choice && !CarLifeSession.connected()) {
+                    open(app, hotspot = true, pioneerPhone = phone?.address, automatic = automatic)
                 }
             }
         }, "carlife-route").start()
@@ -376,7 +286,6 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         }.onFailure { Log.w("CarLifeRuntime", "Session setup failed", it) }
         usbRequested = false
         directUntil = 0L
-        watchWireless()
         if ((!requested && !hotspot) || CarPlayBackgroundSession.hasProjection()) return
         CarLifeSession.protectTransition()
         if (phone != null && hotspot) {
@@ -396,13 +305,11 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
                 type).invoke(null, activity, wirelessMode, callback)
             Log.i("CarLifeRuntime", "Wireless mode requested=$wirelessMode")
         }.onFailure { Log.w("CarLifeRuntime", "Wireless mode unavailable", it) }
-        if (phone != null) PioneerCarLife.begin(app, phone, sdk, true, automatic)
     }
 
     override fun onActivityPaused(activity: Activity) {
         if (resumedActivity?.get() === activity) {
             CarLifeSession.endTransition()
-            stopWatching()
             CarLifeModeSwitch.detach()
             resumedActivity = null
             foreground = false
@@ -436,8 +343,9 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             showProjection()
             return
         }
-        if (!usb && CarLifeUsbRouter.carLifeUsbAttached(context) == true) return
-        if (previous != null && previous != requestedTransport) {
+        if (!usb && (CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(context) == true)) return
+        val recoveringWireless = usb && previous == null && CarLifeSession.waitingWireless() != null
+        if (recoveringWireless || previous != null && previous != requestedTransport) {
             if (!usb && (automatic && previous != CarLifeTransport.USB || CarLifeUsbRouter.carLifeUsbAttached(context) != false)) return
             releaseThen {
                 if (usb && CarLifeUsbRouter.carLifeUsbAttached(context) == true) open(context, usb = true)

@@ -5,7 +5,6 @@
     <string name="switch_to_carplay">切换至 CarPlay</string>
     <string name="life_direct">无线直连</string>
     <string name="life_hotspot">热点连接</string>
-    <string name="life_smart">智能连接 · 记住上次连接，空闲时自动切换</string>
     <string name="open_carlife">打开 CarLife</string>
     <string name="carlife_android_usb_hint">通过 USB 连接 Android 手机后会自动启动 CarLife。</string>
 </resources>

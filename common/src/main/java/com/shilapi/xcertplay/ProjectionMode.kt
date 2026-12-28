@@ -27,12 +27,15 @@ internal enum class ProjectionMode {
 
         fun wireless(context: Context): LifeWireless {
             val saved = prefs(context).getString("wireless", null)
-            return LifeWireless.entries.firstOrNull { it.name == saved } ?: LifeWireless.SMART
+            LifeWireless.entries.firstOrNull { it.name == saved }?.let { return it }
+            val migrated = lastWireless(context) ?: LifeWireless.DIRECT
+            saveWireless(context, migrated)
+            return migrated
         }
 
         fun lastWireless(context: Context): LifeWireless? {
             val saved = prefs(context).getString("last_wireless", null)
-            return LifeWireless.entries.firstOrNull { it != LifeWireless.SMART && it.name == saved }
+            return LifeWireless.entries.firstOrNull { it.name == saved }
         }
 
         fun remember(context: Context, transport: CarLifeTransport) {
@@ -50,4 +53,4 @@ internal enum class ProjectionMode {
     }
 }
 
-internal enum class LifeWireless { DIRECT, HOTSPOT, SMART }
+internal enum class LifeWireless { DIRECT, HOTSPOT }
