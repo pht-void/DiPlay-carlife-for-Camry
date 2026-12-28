@@ -318,6 +318,82 @@ def route_direct(root: Path) -> None:
         path.write_text(source, encoding="utf-8")
 
 
+def guard_direct_lifecycle(code: str, owner: str, signature: str, terminate: bool = False,
+                           cleanup: str = "") -> str:
+    pattern = re.compile(re.escape(signature) + r"\n    \.registers (\d+)\n")
+    matches = list(pattern.finditer(code))
+    if len(matches) != 1:
+        raise ValueError(f"Unexpected direct lifecycle method: {signature}")
+    marker = matches[0]
+    if int(marker.group(1)) < 2:
+        raise ValueError(f"Missing local register for direct lifecycle method: {signature}")
+    guard = f"""
+    iget-boolean v0, p0, {owner}->diPlayTerminated:Z
+    if-eqz v0, :diplay_direct_active
+    return-void
+    :diplay_direct_active
+"""
+    if terminate:
+        guard += f"    const/4 v0, 0x1\n    iput-boolean v0, p0, {owner}->diPlayTerminated:Z\n"
+    return code[:marker.end()] + guard + cleanup + code[marker.end():]
+
+
+def route_direct_cleanup(root: Path) -> None:
+    directory = root / "com/baidu/carlife/sdk/receiver/transport/instant"
+    manager = directory / "WifiDirectManager.smali"
+    task = directory / "WifiDirectDiscoverableTask.smali"
+    manager_owner = "Lcom/baidu/carlife/sdk/receiver/transport/instant/WifiDirectManager;"
+    task_owner = "Lcom/baidu/carlife/sdk/receiver/transport/instant/WifiDirectDiscoverableTask;"
+    context = "Lcom/baidu/carlife/sdk/CarLifeContext;"
+    manager_code = manager.read_text(encoding="utf-8")
+    task_code = task.read_text(encoding="utf-8")
+    field = ".field private volatile diPlayTerminated:Z\n\n"
+    for source in (manager_code, task_code):
+        if "diPlayTerminated" in source:
+            raise ValueError("Direct lifecycle already rewritten")
+    def add_field(source: str, marker: str) -> str:
+        if source.count(marker) != 1:
+            raise ValueError(f"Unexpected direct lifecycle field: {marker}")
+        return source.replace(marker, field + marker)
+
+    manager_code = add_field(manager_code, ".field private final context:" + context)
+    task_code = add_field(task_code, ".field private final channel:Landroid/net/wifi/p2p/WifiP2pManager$Channel;")
+    for signature in (
+        ".method public final discoverable()V",
+        ".method public onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+        ".method private static final _init_$lambda$0(" + manager_owner +
+            "Landroid/net/wifi/p2p/WifiP2pInfo;)V",
+    ):
+        manager_code = guard_direct_lifecycle(manager_code, manager_owner, signature)
+    cleanup = f"""
+    const/4 v0, 0x0
+    iput-boolean v0, p0, {manager_owner}->isConnected:Z
+    :diplay_unregister_start
+    iget-object v0, p0, {manager_owner}->context:{context}
+    invoke-interface {{v0}}, {context}->getApplicationContext()Landroid/content/Context;
+    move-result-object v0
+    invoke-virtual {{v0, p0}}, Landroid/content/Context;->unregisterReceiver(Landroid/content/BroadcastReceiver;)V
+    :diplay_unregister_end
+    goto :diplay_unregistered
+    .catch Ljava/lang/IllegalArgumentException; {{:diplay_unregister_start .. :diplay_unregister_end}} :diplay_unregister_missing
+    :diplay_unregister_missing
+    move-exception v0
+    :diplay_unregistered
+"""
+    manager_code = guard_direct_lifecycle(manager_code, manager_owner,
+        ".method public final terminate()V", terminate=True, cleanup=cleanup)
+    for signature in (
+        ".method public final discoverable()V",
+        ".method public onFailure(I)V",
+        ".method private static final mDiscoverPeers$lambda$0(" + task_owner + ")V",
+    ):
+        task_code = guard_direct_lifecycle(task_code, task_owner, signature)
+    task_code = guard_direct_lifecycle(task_code, task_owner,
+        ".method public final terminate()V", terminate=True)
+    manager.write_text(manager_code, encoding="utf-8")
+    task.write_text(task_code, encoding="utf-8")
+
+
 def continue_bonded_discovery(code: str) -> str:
     call = "invoke-direct {p0, v9}, Lcom/baidu/carlife/sdk/receiver/transport/instant/BluetoothDeviceDiscover;->connect("
     if code.count(call) != 1:
@@ -506,6 +582,7 @@ def main() -> None:
         fix_usb_session(root)
         route_reconnect(root)
         route_direct(root)
+        route_direct_cleanup(root)
         route_direct_invites(root)
         route_direct_ble(root)
         route_projection(root)
