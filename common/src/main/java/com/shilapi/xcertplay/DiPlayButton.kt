@@ -7,7 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
-import android.widget.Button
+import androidx.appcompat.widget.AppCompatButton
 import androidx.core.graphics.ColorUtils
 
 internal enum class DiPlayButtonKind { PRIMARY, SECONDARY, DANGER, TONAL_DANGER }
@@ -16,7 +16,7 @@ internal enum class DiPlayButtonKind { PRIMARY, SECONDARY, DANGER, TONAL_DANGER 
  * Button for views built in code outside `DiPlayActivity`, whose own `button()` stays private.
  * The corner radius follows the control height, as in `DiPlayActivity.buttonShape`.
  */
-internal class DiPlayButton(context: Context) : Button(context) {
+internal class DiPlayButton(context: Context) : AppCompatButton(context, null, android.R.attr.buttonStyle) {
     private var kind = DiPlayButtonKind.SECONDARY
     private var palette: DiPlayPalette? = null
     private var overlay = false

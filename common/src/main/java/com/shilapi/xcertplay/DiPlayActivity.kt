@@ -40,6 +40,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import androidx.appcompat.widget.AppCompatEditText
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -2215,7 +2216,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         // Touch focus waits for a tap, so opening settings never focuses the box or raises the keyboard.
         isFocusableInTouchMode = settingsSearchRestoreFocus
         setText(settingsSearchQuery)
-        setSelection(text.length)
+        setSelection(length())
         setOnClickListener {
             if (!isFocusableInTouchMode) {
                 isFocusableInTouchMode = true
@@ -7488,7 +7489,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private fun card() = column().apply { background = rounded(SURFACE, BORDER); setPadding(dp(24), dp(24), dp(24), dp(24)) }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(-1, -2) }
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2) }
-    private class SettingsSearchEditText(context: android.content.Context) : EditText(context) {
+    private class SettingsSearchEditText(context: android.content.Context) :
+        AppCompatEditText(context, null, android.R.attr.editTextStyle) {
         private val glyphBounds = android.graphics.Rect()
         private var measuredHint: String? = null
         private var measuredHintHeight = -1
@@ -7496,7 +7498,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         private var measuredHintBaseline = 0
 
         override fun onDraw(canvas: android.graphics.Canvas) {
-            val value: CharSequence = if (text.isNullOrEmpty()) hint ?: "" else text
+            val value = text?.takeIf { it.isNotEmpty() } ?: hint ?: ""
             val drawingBaseline = if (text.isNullOrEmpty() && value.isNotEmpty()) hintBaseline(value) else baseline
             val offset = if (baseline >= 0) {
                 val contentCentre = paddingTop + (height - paddingTop - paddingBottom) / 2f

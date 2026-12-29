@@ -82,6 +82,9 @@ internal object CarLifeSession {
             suspended = false
             stopped = false
             usbHandoff = false
+            // Release can time out with the original wireless SDK still connected.
+            // Reattach its audio and HUD observers even if no new SDK event arrives.
+            CarLifeExternalBridge.publishConnection(CarLifeConnectionEvent(route, CarLifeConnectionPhase.CONNECTED))
             true
         }.getOrDefault(false)
     }
@@ -157,6 +160,8 @@ internal object CarLifeSession {
         CarLifeDirect.stopInvites()
         endTransition()
         intentional = true
+        CarLifeAudio.release()
+        CarLifeNavigation.release()
         PioneerCarLife.stop()
         cancel()
         established = null

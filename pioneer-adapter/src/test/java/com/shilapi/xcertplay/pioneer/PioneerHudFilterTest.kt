@@ -23,6 +23,25 @@ import org.robolectric.shadows.ShadowSystemClock
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @LooperMode(LooperMode.Mode.PAUSED)
 class PioneerHudFilterTest {
+    @Test fun meterClearAndNextSessionWriteCannotOverlap() {
+        val file = java.io.File.createTempFile("meter", ".lock")
+        val first = MeterOutputLock(file)
+        val second = MeterOutputLock(file)
+        try {
+            assertTrue(first.acquire())
+            assertFalse(second.acquire())
+            first.release()
+            assertTrue(second.acquire())
+            first.release()
+            assertTrue(second.held)
+            assertFalse(first.acquire())
+        } finally {
+            first.release()
+            second.release()
+            file.delete()
+        }
+    }
+
     private fun awaitIdle(filter: PioneerHudFilter) {
         val busy = PioneerHudFilter::class.java.getDeclaredField("inFlight").apply { isAccessible = true }
             .get(filter) as AtomicBoolean

@@ -2,11 +2,13 @@ package com.shilapi.xcertplay
 
 import android.content.Context
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.Keep
 import com.shilapi.xcertplay.media.AudioChannel
+import com.shilapi.xcertplay.media.CarLifeTrackFocus
 import com.shilapi.xcertplay.vehicle.api.MediaCommand
 import com.shilapi.xcertplay.vehicle.api.NowPlayingSnapshot
 import com.shilapi.xcertplay.vehicle.runtime.VehicleAudioRouting
@@ -20,6 +22,10 @@ internal object CarLifeAudio : CarLifeAudioCoordinator, CarLifeConnectionObserve
     private val routing = Executors.newSingleThreadExecutor { Thread(it, "carlife-source") }
     private lateinit var app: Context
     private var runtime: VehicleMediaRuntime? = null
+    private var focusOwner: CarLifeTrackFocus? = null
+    private val created = java.util.WeakHashMap<AudioTrack, Int>()
+    private val playing = mutableMapOf<Int, AudioTrack>()
+    private val managed = mutableSetOf<Int>()
     @Volatile private var owner: Any? = null
     @Volatile private var calling = false
     @Volatile private var voice = false
@@ -32,7 +38,7 @@ internal object CarLifeAudio : CarLifeAudioCoordinator, CarLifeConnectionObserve
         CarLifeExternalBridge.addConnectionObserver(this)
     }
 
-    override fun onConnectionEvent(event: CarLifeConnectionEvent) {
+    @Synchronized override fun onConnectionEvent(event: CarLifeConnectionEvent) {
         when (event.phase) {
             CarLifeConnectionPhase.DISCONNECTED -> release()
             CarLifeConnectionPhase.DETECTED -> return
@@ -40,6 +46,7 @@ internal object CarLifeAudio : CarLifeAudioCoordinator, CarLifeConnectionObserve
                 if (owner != null || !CarLifeSession.allowed() || CarPlayBackgroundSession.hasProjection()) return
                 val token = Any()
                 val next = VehicleMediaRuntime.create(app, { command -> send(token, command) }, { Log.i(TAG, it) })
+                focusOwner = next?.let { CarLifeTrackFocus(app) }
                 owner = token
                 runtime = next
                 next?.sessionChanged(token, true)
@@ -47,8 +54,14 @@ internal object CarLifeAudio : CarLifeAudioCoordinator, CarLifeConnectionObserve
         }
     }
 
-    fun release() {
+    @Synchronized fun release() {
         owner = null
+        created.clear()
+        playing.clear()
+        managed.clear()
+        val previous = focusOwner
+        focusOwner = null
+        runCatching { previous?.close() }.onFailure(::focusError)
         runtime?.close()
         runtime = null
         calling = false
@@ -89,18 +102,58 @@ internal object CarLifeAudio : CarLifeAudioCoordinator, CarLifeConnectionObserve
         else -> null
     }
 
-    @JvmStatic fun stream(id: Int): Int {
-        val audio = when (id) {
-            3 -> AudioChannel.MEDIA
-            4 -> AudioChannel.NAVIGATION
-            5 -> AudioChannel.ASSISTANT
-            else -> return -1
-        }
-        return VehicleAudioRouting.selected.streamType(audio) ?: -1
+    private fun audioChannel(id: Int) = when (id) {
+        3 -> AudioChannel.MEDIA
+        4 -> AudioChannel.NAVIGATION
+        5 -> AudioChannel.ASSISTANT
+        else -> null
     }
 
-    @JvmStatic fun started(id: Int) = playback(id, true)
-    @JvmStatic fun ended(id: Int) = playback(id, false)
+    @JvmStatic fun stream(id: Int): Int =
+        audioChannel(id)?.let { VehicleAudioRouting.selected.streamType(it) } ?: -1
+
+    private fun focusError(error: Throwable) {
+        ProjectionDiagnostics.record("audio", "focusError=" + error.javaClass.simpleName)
+    }
+
+    @JvmStatic fun trackCreated(player: AudioTrack?, id: Int): Unit = synchronized(this) {
+        if (player == null || owner == null) return
+        created[player] = id
+        ProjectionDiagnostics.record("audio", "track=$id stream=${player.streamType}")
+    }
+
+    @JvmStatic fun trackStarted(player: AudioTrack): Unit = synchronized(this) {
+        val id = created[player] ?: return
+        val channel = audioChannel(id) ?: return
+        val previous = playing.put(id, player)
+        if (previous === player) return
+        if (previous != null) releaseFocus(previous, id)
+        val focus = focusOwner
+        if (focus != null) {
+            val acquired = runCatching { focus.acquire(player, channel) }.onFailure(::focusError).getOrDefault(false)
+            if (acquired) managed.add(id) else releaseFocus(player, id)
+        }
+        playback(id, true)
+    }
+
+    @JvmStatic fun trackEnded(player: AudioTrack?): Unit = synchronized(this) {
+        if (player == null) return
+        val id = created.remove(player) ?: return
+        if (playing[id] !== player) return
+        playing.remove(id)
+        releaseFocus(player, id)
+        playback(id, false)
+    }
+
+    private fun releaseFocus(player: AudioTrack, id: Int) {
+        managed.remove(id)
+        runCatching { focusOwner?.release(player) }.onFailure(::focusError)
+    }
+
+    // The SDK uses priorities 1/2/3 for playback channels 3/4/5.
+    @JvmStatic fun managesFocus(priority: Int): Boolean = synchronized(this) {
+        priority in 1..3 && priority + 2 in managed
+    }
 
     private fun playback(id: Int, active: Boolean) {
         val stream = channel(id) ?: return
@@ -110,14 +163,17 @@ internal object CarLifeAudio : CarLifeAudioCoordinator, CarLifeConnectionObserve
     @JvmStatic fun focus(id: Int, change: Int) {
         val stream = channel(id) ?: return
         update { CarLifeExternalBridge.publishAudioFocusChanged(stream, change > 0) }
-        if (change == AudioManager.AUDIOFOCUS_LOSS) ended(id)
+        if (change == AudioManager.AUDIOFOCUS_LOSS) playback(id, false)
     }
 
     @JvmStatic fun service(code: Int) {
         if (code in 65556..65559) update {
             val wasCalling = calling
             calling = code != 65558
-            if (wasCalling && !calling && media) selectSource()
+            if (wasCalling && !calling && media) {
+                if (managesFocus(1)) runCatching { focusOwner?.recoverMedia() }.onFailure(::focusError)
+                selectSource()
+            }
         }
     }
 

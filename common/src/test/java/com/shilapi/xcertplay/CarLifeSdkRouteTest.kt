@@ -70,9 +70,31 @@ class CarLifeSdkRouteTest {
     class Receiver {
         var type = 5
         var stops = 0
+        fun isConnected() = true
         fun getConnectionType() = type
         fun getFeature(name: String, fallback: Int) = if (name == "CONNECT_TYPE") type else fallback
         fun stopConnect() { stops++ }
+    }
+
+    @Test fun retainedDirectSessionReattachesAudioAndHudAfterFailedUsbRelease() {
+        val observed = CarLifeSession::class.java.getDeclaredField("observed").apply { isAccessible = true }
+        val previous = observed.get(CarLifeSession)
+        val events = mutableListOf<CarLifeConnectionEvent>()
+        val observer = CarLifeConnectionObserver { events.add(it) }
+        CarLifeExternalBridge.addConnectionObserver(observer)
+        try {
+            CarLifeSession.activate()
+            CarLifeSession.usbHandoff = true
+            observed.set(CarLifeSession, Receiver().apply { type = 9 })
+            check(CarLifeSession.retainWirelessIfConnected())
+            check(!CarLifeSession.usbHandoff)
+            check(events.single() == CarLifeConnectionEvent(CarLifeTransport.WIFI_DIRECT, CarLifeConnectionPhase.CONNECTED))
+        } finally {
+            CarLifeExternalBridge.removeConnectionObserver(observer)
+            observed.set(CarLifeSession, previous)
+            CarLifeSession.manualDisconnect()
+            CarLifeSession.activate()
+        }
     }
 
     @Test fun hotspotEstablishedAfterDirectReservationIsNotStopped() {

@@ -20,6 +20,7 @@ internal class PioneerHudFilter(
     @Volatile private var requestedActive = false
     @Volatile private var released = true
     @Volatile private var generation = 0L
+    private var sessionNs = 0L
     @Volatile private var nextInspectionMs = 0L
     @Volatile private var lastWriteMs = -HEARTBEAT_MS
     @Volatile private var writtenDeadline = 0L
@@ -35,7 +36,11 @@ internal class PioneerHudFilter(
         if (!active && released) return
         if (active != requestedActive) {
             requestedActive = active
-            if (active) released = false
+            if (active) {
+                released = false
+                sessionNs = maxOf(sessionNs + 1, SystemClock.elapsedRealtimeNanos())
+                feedback = JSONObject()
+            }
             generation++
             nextInspectionMs = 0
             writtenDeadline = 0
@@ -45,19 +50,20 @@ internal class PioneerHudFilter(
         if (!renew && now < nextInspectionMs) return
         if (!inFlight.compareAndSet(false, true)) return
         val version = generation
+        val session = sessionNs
         val issue = now // Never derive/refresh this timestamp from the IO thread.
         nextInspectionMs = now + HEARTBEAT_MS
         Thread({
             try {
                 val response = if (!active) {
-                    request("HUD_RELEASE")
+                    request("HUD_RELEASE", session)
                 } else {
                     // Idempotent START attaches to this owner's service; no second Java/root process.
-                    request("HUD_START")
+                    request("HUD_START", session)
                     if (version != generation || !requestedActive) {
-                        request("HUD_RELEASE")
+                        request("HUD_RELEASE", session)
                     } else if (renew) {
-                        request("HUD_LEASE", JSONObject().put("active", true).put("issuedMs", issue)).also {
+                        request("HUD_LEASE", session, JSONObject().put("active", true).put("issuedMs", issue)).also {
                             synchronized(this) {
                                 if (version == generation && requestedActive) {
                                     lastWriteMs = issue
@@ -65,7 +71,7 @@ internal class PioneerHudFilter(
                                 }
                             }
                         }
-                    } else request("HUD_STATUS")
+                    } else request("HUD_STATUS", session)
                 }
                 synchronized(this) {
                     if (version == generation) {
@@ -106,7 +112,8 @@ internal class PioneerHudFilter(
         }, "diplay-hud-control").apply { isDaemon = true; start() }
     }
 
-    private fun request(op: String, payload: JSONObject = JSONObject()): JSONObject {
+    private fun request(op: String, session: Long, payload: JSONObject = JSONObject()): JSONObject {
+        payload.put("sessionNs", session)
         val until = SystemClock.elapsedRealtime() + REQUEST_TIMEOUT_MS
         // Bound bootstrap as well as socket IO; the root request's timeout starts after ready().
         val current = { SystemClock.elapsedRealtime() < until }

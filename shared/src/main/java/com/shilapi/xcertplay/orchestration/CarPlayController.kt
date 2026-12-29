@@ -3892,11 +3892,7 @@ class CarPlayController(
 
     @Suppress("DEPRECATION")
     private fun accessoryBluetoothMac(adapter: BluetoothAdapter): String {
-        val address = try {
-            adapter.address
-        } catch (_: SecurityException) {
-            null
-        }
+        val address = localAdapterAddress(appContext, adapter)
         val settingsAddress = try {
             Settings.Secure.getString(appContext.contentResolver, "bluetooth_address")
         } catch (_: SecurityException) {
@@ -4260,6 +4256,20 @@ class CarPlayController(
     }
 
     companion object {
+        /** Shared by the AirPlay identity and the wireless accessory handshake. */
+        fun localAdapterAddress(context: Context, adapter: BluetoothAdapter): String? {
+            if (Build.VERSION.SDK_INT >= 31 &&
+                (context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED ||
+                    context.checkSelfPermission("android.permission.LOCAL_MAC_ADDRESS") != PackageManager.PERMISSION_GRANTED)) {
+                return null
+            }
+            return try {
+                adapter.address
+            } catch (_: SecurityException) {
+                null
+            }
+        }
+
         const val CONNECTION_DIAGNOSTIC_PREFIX = "CONNECTION_DIAGNOSTIC"
         // Indices in the telephony HID report (AirPlayHid.telephonyDescriptor).
         private const val TELEPHONY_HOOK_SWITCH = 1

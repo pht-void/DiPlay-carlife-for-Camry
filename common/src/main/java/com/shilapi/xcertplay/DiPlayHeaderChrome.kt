@@ -2,6 +2,8 @@ package com.shilapi.xcertplay
 
 import android.app.Activity
 import android.content.Context
+import androidx.appcompat.widget.AppCompatButton
+import androidx.appcompat.widget.AppCompatTextView
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
@@ -16,7 +18,6 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
-import android.widget.Button
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.os.ConfigurationCompat
@@ -196,7 +197,7 @@ internal object DiPlayHeaderChrome {
         (value * context.resources.displayMetrics.density).toInt()
 }
 
-internal class HeaderTitleView(context: Context) : TextView(context) {
+internal class HeaderTitleView(context: Context) : AppCompatTextView(context, null, android.R.attr.textViewStyle) {
     private val glyphBounds = Rect()
 
     override fun onDraw(canvas: Canvas) {
@@ -217,7 +218,7 @@ internal class SettingButton(
     context: Context,
     private val muted: Int,
     private val accent: Int,
-) : Button(context) {
+) : AppCompatButton(context, null, android.R.attr.buttonStyle) {
     var action = false
     var contentOffsetY = 0f
     var alignVisibleGlyphs = true

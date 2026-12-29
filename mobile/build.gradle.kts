@@ -20,7 +20,7 @@ fun updateChannelFor(buildType: String): String =
     requestedUpdateChannel ?: if (buildType == "debug") "beta" else "stable"
 val carLifeRuntime = providers.gradleProperty("diplayCarLifeRuntime").orNull?.let(::file)
 
-val camryVersion = providers.gradleProperty("camryVersion").getOrElse("12.2")
+val camryVersion = providers.gradleProperty("camryVersion").getOrElse("12.3")
 require(camryVersion.matches(Regex("[0-9]+([.][0-9]+)+")))
 
 // Local builds bundle the project-local identity by default. Keep it outside Git.
@@ -82,7 +82,23 @@ android {
     }
 }
 
+// The component implementations arrive as DEX after assemble. Keep the manifest's
+// SDK types on the compile classpath only, including for source-only lint.
+val sdkBootClasspath = androidComponents.sdkComponents.bootClasspath
+val compileCarLifeStubs by tasks.registering(JavaCompile::class) {
+    source("src/carlifeStubs/java")
+    classpath = files(sdkBootClasspath)
+    destinationDirectory.set(layout.buildDirectory.dir("carlife-stubs/classes"))
+    options.release.set(11)
+}
+val carLifeStubs by tasks.registering(Jar::class) {
+    from(compileCarLifeStubs)
+    archiveFileName.set("carlife-stubs.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("carlife-stubs"))
+}
+
 dependencies {
+    compileOnly(files(carLifeStubs))
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(platform(libs.androidx.compose.bom))
     implementation(project(":common"))

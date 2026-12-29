@@ -9,7 +9,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.UUID;
 
-/** Per authenticated root owner. START/STATUS/RELEASE take {}; LEASE takes active and issuedMs.
+/** Per authenticated root owner. sessionNs orders successive projection owners across processes.
  * All responses are memory snapshots. Only a navigation-worker LEASE can extend the 20s deadline.
  * The host must close this service when its authenticated app owner ends.
  */
@@ -55,6 +55,8 @@ public final class PioneerRootHudService implements Closeable {
     private String firmwareVerification;
     private boolean active, validFeedback;
     private long issuedMs = -1, deadline, retryAt;
+    private long sessionNs;
+    private boolean sessionReleased;
 
     public PioneerRootHudService(JSONObject owner, File files) throws Exception {
         this(owner, files, PioneerHudFilterHelper::run);
@@ -88,6 +90,22 @@ public final class PioneerRootHudService implements Closeable {
         long awaitRevision = -1, awaitDeadline = 0;
         synchronized (lock) {
             if (closed) throw new IOException("HUD_FILTER_CLOSED");
+            long session = payload.optLong("sessionNs", 0);
+            if ("HUD_START".equals(op) && session > sessionNs) {
+                if (session > SystemClock.elapsedRealtimeNanos()) throw new IOException("HUD_SESSION_FUTURE");
+                sessionNs = session;
+                sessionReleased = false;
+                active = false;
+                validFeedback = false;
+                deadline = 0;
+                issuedMs = -1;
+                scheduleLeaseLocked();
+            }
+            // A release may arrive after a new process has acquired the meter. Keep a
+            // tombstone so a delayed START cannot revive an already released session.
+            if (!"HUD_STATUS".equals(op) && (session != sessionNs || sessionReleased)) {
+                throw new IOException("HUD_SESSION_STALE");
+            }
             switch (op) {
                 case "HUD_START":
                     if (quarantinedRuntime == null && supervisor == null && SystemClock.elapsedRealtime() >= retryAt) {
@@ -113,6 +131,7 @@ public final class PioneerRootHudService implements Closeable {
                     break;
                 }
                 case "HUD_RELEASE":
+                    sessionReleased = session > 0;
                     active = false; deadline = 0; validFeedback = false;
                     issuedMs = SystemClock.elapsedRealtime(); scheduleLeaseLocked();
                     break;
@@ -129,6 +148,8 @@ public final class PioneerRootHudService implements Closeable {
                 if (remainingNs <= 0) break;
                 lock.wait(Math.max(1, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(remainingNs)));
             }
+            if ("HUD_LEASE".equals(op) && (session != sessionNs || sessionReleased))
+                throw new IOException("HUD_SESSION_STALE");
             response = snapshot();
         }
         if (launch != null) launch.start();

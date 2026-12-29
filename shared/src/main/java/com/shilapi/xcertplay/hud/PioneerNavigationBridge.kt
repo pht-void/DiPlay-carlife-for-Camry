@@ -7,6 +7,7 @@ import com.shilapi.xcertplay.pioneer.PioneerDebugRuntime
 import com.shilapi.xcertplay.pioneer.PioneerHudCapture
 import com.shilapi.xcertplay.pioneer.PioneerHudMapOwnership
 import com.shilapi.xcertplay.pioneer.PioneerWiredBackend
+import com.shilapi.xcertplay.pioneer.ProjectionEvents
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
@@ -42,6 +43,10 @@ internal object PioneerNavigationBridge {
     @Volatile private var lastOutputEvidence = "{}"
     private var listenerErrorStack: String? = null
     private var parsedFrames = 0L
+    private var sessionFrames = 0L
+    private var lastSummary = ""
+    private var lastReportedFrames = 0L
+    private var meterResult = "idle"
     private var lastMessageId: Int? = null
     private var reason = "app_open"
     private var clearPending = false
@@ -134,6 +139,10 @@ internal object PioneerNavigationBridge {
         if (carLifeActive != carLife) worker.clear("source_change")
         carLifeActive = carLife
         worker.start {
+            sessionFrames = 0
+            meterResult = "idle"
+            lastReportedFrames = 0
+            lastSummary = ""
             mapOwnership?.beginSession()
             initialized = true
             PioneerHudCapture.event("session_start")
@@ -154,6 +163,7 @@ internal object PioneerNavigationBridge {
         receivedAtMs.set(received)
         worker.submit {
             parsedFrames++
+            sessionFrames++
             lastMessageId = frame.messageId
             route.accept(frame.messageId, frame.payload)
             parsedAtMs = System.currentTimeMillis()
@@ -192,6 +202,7 @@ internal object PioneerNavigationBridge {
         receivedAtMs.set(System.currentTimeMillis())
         worker.submit {
             parsedFrames++
+            sessionFrames++
             lastMessageId = 65584
             parsedReceivedNs = receivedNs
             parsedAtMs = System.currentTimeMillis()
@@ -333,8 +344,14 @@ internal object PioneerNavigationBridge {
         policy.reset()
         candidateAvailable = false
         updates.reset()
-        if (initialized) requestClear(worker.stopReason)
-        mapOwnership?.release()
+        try {
+            if (initialized) requestClear(worker.stopReason)
+        } finally {
+            mapOwnership?.release()
+            initialized = false
+            clearPending = false
+            relinquishOutput()
+        }
         PioneerHudCapture.event("session_end", JSONObject().put("queueOverflows", worker.overflowCount))
         publish()
     }
@@ -432,6 +449,7 @@ internal object PioneerNavigationBridge {
             lastError = null
             if (guidance == null) { clearPending = false; retainedInfo = null }
             successes++
+            meterResult = if (guidance == null) "cleared" else "accepted"
             lastOutputEvidence = evidence.put("result", "sdk_accepted").put("finishedAtMs", System.currentTimeMillis()).toString()
             PioneerHudCapture.event("meter_success", attempt)
         } catch (error: Exception) {
@@ -439,6 +457,7 @@ internal object PioneerNavigationBridge {
             if (message != lastError) Log.w("DiPlay-Pioneer-Navi", "Navigation output failed: $message")
             lastError = message
             failures++
+            meterResult = "failed"
             val stack = Log.getStackTraceString(error)
             lastOutputEvidence = evidence.put("result", "failed").put("error", message)
                 .put("exceptionChain", stack.take(4096)).put("exceptionTruncated", stack.length > 4096)
@@ -450,6 +469,19 @@ internal object PioneerNavigationBridge {
     private fun publish() {
         val queue = worker.status()
         val displayed = last
+        val ownership = mapOwnership?.snapshot()
+        val source = if (carLifeActive) "carlife" else "carplay"
+        val owner = if (ownership?.optBoolean("held") == true) source else "none"
+        val filter = ownership?.optJSONObject("filter")
+        val summary = "source=$source owner=$owner active=${queue.first} enabled=${configured.enabled} " +
+            "filter=${filter?.optString("state")} ready=${filter?.optBoolean("ready")} " +
+            "setNaviInfo=$meterResult"
+        if (summary != lastSummary || (sessionFrames > 0 && lastReportedFrames == 0L) ||
+            sessionFrames / 30 != lastReportedFrames / 30) {
+            ProjectionEvents.record("hud", "$summary frames=$sessionFrames ok=$successes failed=$failures")
+            lastSummary = summary
+            lastReportedFrames = sessionFrames
+        }
         PioneerDebugRuntime.navigationHudState = JSONObject().put("applicable", applicable)
             .put("active", displayed != null).put("direction", displayed?.direction.orEmpty())
             .put("distanceMeters", displayed?.distance ?: 0).put("updatedAtMs", System.currentTimeMillis())
@@ -457,7 +489,7 @@ internal object PioneerNavigationBridge {
             .put("clearPending", clearPending).put("clearAttempts", clearAttempts)
             .put("clearRetryExhausted", clearPending && clearAttempts >= 5)
             .put("outputMayRemain", ownsOutput || relinquishedOutput || clearPending)
-            .put("outputRelinquished", relinquishedOutput).put("originalMap", mapOwnership?.snapshot() ?: JSONObject.NULL)
+            .put("outputRelinquished", relinquishedOutput).put("originalMap", ownership ?: JSONObject.NULL)
             .put("candidateAvailable", candidateAvailable).put("ownerPid", android.os.Process.myPid())
             .put("routeFrames", routeFrames.get()).put("maneuverFrames", maneuverFrames.get())
             .put("lastReceivedAtMs", receivedAtMs.get()).put("lastParsedAtMs", parsedAtMs)

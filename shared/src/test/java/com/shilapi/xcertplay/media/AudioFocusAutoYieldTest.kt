@@ -60,6 +60,39 @@ class AudioFocusAutoYieldTest {
     }
 
     @Config(sdk = [25])
+    @Test fun carLifeDucksUntilBothPromptsFinishAndIgnoresFocusAfterHandoff() {
+        val routing = object : AudioRouteController by DefaultAudioRouteController {
+            override val available = true
+            override fun focusStream(attributes: AudioAttributes) = attributes.contentType
+            override fun independentSpeechFocus(attributes: AudioAttributes) = focusStream(attributes) == 400
+            override fun selectMediaSource(report: (String) -> Unit) = error("Source belongs to the routing worker")
+        }
+        val focus = AudioFocusCoordinator(context, true, audioRouting = routing, carLife = true)
+            .also(coordinators::add)
+        val media = track()
+        val navigation = track()
+        val voice = track()
+        val music = AudioAttributes.Builder().build()
+        val speech = AudioAttributes.Builder().build()
+        ReflectionHelpers.setField(music, "mContentType", 401)
+        ReflectionHelpers.setField(speech, "mContentType", 400)
+        focus.acquire(media, AudioChannel.MEDIA, music)
+        val primary = shadowOf(manager).lastAudioFocusRequest
+        assertEquals(401, primary.streamType)
+        focus.acquire(navigation, AudioChannel.NAVIGATION, speech)
+        assertEquals(400, shadowOf(manager).lastAudioFocusRequest.streamType)
+        focus.acquire(voice, AudioChannel.ASSISTANT, speech)
+        focus.release(navigation)
+        assertEquals(listOf(0.2f), volumes(media))
+        focus.release(voice)
+        assertEquals(listOf(0.2f, 1f), volumes(media))
+        focus.close()
+        assertSame(primary.listener, shadowOf(manager).lastAbandonedAudioFocusListener)
+        primary.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(listOf(0.2f, 1f), volumes(media))
+    }
+
+    @Config(sdk = [25])
     @Test fun independentGuidanceKeepsTheMediaSourceFocusUntilMediaStops() {
         val routing = object : AudioRouteController by DefaultAudioRouteController {
             override fun focusStream(attributes: AudioAttributes): Int? =

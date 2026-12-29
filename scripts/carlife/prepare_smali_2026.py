@@ -586,12 +586,20 @@ def route_audio(root: Path) -> None:
            f"    invoke-static {{v0}}, {bridge}->stream(I)I\n"
            "    move-result v0\n    if-ltz v0, :diplay_original_route\n"
            "    move v5, v0\n    const/4 v6, 0x1\n    :diplay_original_route")
+    inject("i7/e.smali", "iput-object v0, p1, Li7/f;->c:Landroid/media/AudioTrack;",
+           "iget v5, p1, Li7/f;->a:I\n"
+           f"    invoke-static {{v0, v5}}, {bridge}->trackCreated(Landroid/media/AudioTrack;I)V")
     inject("i7/f.smali", "invoke-virtual {v3}, Landroid/media/AudioTrack;->play()V",
-           "iget v3, p0, Li7/f;->a:I\n"
-           f"    invoke-static {{v3}}, {bridge}->started(I)V")
+           f"invoke-static {{v3}}, {bridge}->trackStarted(Landroid/media/AudioTrack;)V")
     inject("i7/f.smali", ".method public final d()V\n    .registers 6",
-           "iget v0, p0, Li7/f;->a:I\n"
-           f"    invoke-static {{v0}}, {bridge}->ended(I)V")
+           "iget-object v0, p0, Li7/f;->c:Landroid/media/AudioTrack;\n"
+           f"    invoke-static {{v0}}, {bridge}->trackEnded(Landroid/media/AudioTrack;)V")
+    # Suppress a duplicate SDK request only while the vehicle owns this priority.
+    inject("i7/d.smali",
+           ".method public static c(Landroid/media/AudioManager$OnAudioFocusChangeListener;III)V\n    .registers 8",
+           f"invoke-static {{p1}}, {bridge}->managesFocus(I)Z\n"
+           "    move-result v0\n    if-eqz v0, :diplay_sdk_focus\n"
+           "    return-void\n    :diplay_sdk_focus")
     for module, channel, registers in (("c", 3, 13), ("d", 4, 5), ("e", 5, 5)):
         inject(f"h7/{module}.smali", f".method public final onAudioFocusChange(I)V\n    .registers {registers}",
                f"const/4 v0, {channel}\n    invoke-static {{v0, p1}}, {bridge}->focus(II)V")

@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.shilapi.xcertplay.pioneer.ProjectionEvents
 
 /**
  * One audio focus request that works on every supported Android version.
@@ -33,21 +34,27 @@ class AudioFocusRequestCompat(
         else handler.post { listener.onAudioFocusChange(change) }
     }
 
-    fun request(manager: AudioManager): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    fun request(manager: AudioManager): Int {
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.requestAudioFocus(platformRequest as AudioFocusRequest)
         } else {
             @Suppress("DEPRECATION")
             manager.requestAudioFocus(legacyListener, streamType ?: legacyStreamType(attributes.usage), gain)
         }
+        ProjectionEvents.record("audio", "focus=request stream=$streamType gain=$gain result=$result")
+        return result
+    }
 
-    fun abandon(manager: AudioManager): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    fun abandon(manager: AudioManager): Int {
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.abandonAudioFocusRequest(platformRequest as AudioFocusRequest)
         } else {
             @Suppress("DEPRECATION")
             manager.abandonAudioFocus(legacyListener)
         }
+        ProjectionEvents.record("audio", "focus=release stream=$streamType result=$result")
+        return result
+    }
 
     internal companion object {
         /** The stream Android 7.x derives from these usages for its own focus bookkeeping. */

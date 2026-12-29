@@ -21,6 +21,7 @@ internal object ProjectionDiagnostics : Application.ActivityLifecycleCallbacks {
         CrashRecord.ensureOutermost(app)
         val log = ProjectionEventLog(app.noBackupFilesDir, role)
         writer = BoundedDiagnosticWriter(maxPending = 128, write = log::append)
+        com.shilapi.xcertplay.pioneer.ProjectionEvents.record = ::record
         record("process", "stage=start api=${Build.VERSION.SDK_INT}")
         app.registerActivityLifecycleCallbacks(this)
     }
@@ -40,6 +41,7 @@ internal object ProjectionDiagnostics : Application.ActivityLifecycleCallbacks {
     /** Called only by the explicit local export, on the existing diagnostics worker. */
     fun report(context: Context, version: String): String = buildString {
         appendLine("Projection $version API ${Build.VERSION.SDK_INT} atEpochMs=${System.currentTimeMillis()}")
+        appendLine("Selected protocol=${ProjectionMode.read(context)}")
         appendLine(ProcessExitDiagnostics.report(context))
         appendLine("--- Latest uncaught exceptions by process ---")
         appendLine(CrashRecord.projectionReport(context))

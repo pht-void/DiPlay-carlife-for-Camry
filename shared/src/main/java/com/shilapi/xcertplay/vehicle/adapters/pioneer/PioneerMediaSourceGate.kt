@@ -8,6 +8,7 @@ internal object PioneerMediaSourceGate {
         val type = controller.javaClass
         fun source() = type.getMethod("getCurSource", Int::class.javaPrimitiveType).invoke(controller, 1) as Int
         val current = source()
+        com.shilapi.xcertplay.pioneer.ProjectionEvents.record("audio", "source=$current")
         runCatching { report("Audio: Pioneer source check current=$current requiresMedia=${current != 300}") }
         val preservePhone = current == 302 && com.shilapi.xcertplay.pioneer.PioneerAudioExperiments.current().callSourcePolicy == "PRESERVE_PHONE"
         if (preservePhone) runCatching { report("Audio: preserving Pioneer phone source=302 during microphone/focus operation") }
@@ -19,6 +20,7 @@ internal object PioneerMediaSourceGate {
             // before asking for the microphone, matching the measured recording-test gate.
             Thread.sleep(com.shilapi.xcertplay.pioneer.PioneerAudioExperiments.current().sourceDelayMs.toLong())
             val actual = source()
+            com.shilapi.xcertplay.pioneer.ProjectionEvents.record("audio", "target=300 source=$actual")
             runCatching { report("Audio: Pioneer source verified previous=$current requested=300 actual=$actual elapsedMs=${android.os.SystemClock.elapsedRealtime()}") }
             check(actual == 300) { "Pioneer media source transition did not complete" }
         }

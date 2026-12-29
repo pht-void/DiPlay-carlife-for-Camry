@@ -46,6 +46,27 @@ public class PioneerRootHudServiceTest {
         }
     }
 
+    @Test public void switchingProcessesRejectsOldStartsHeartbeatsAndClears() throws Exception {
+        try (PioneerRootHudService service = new PioneerRootHudService(owner(), new File("unused"), (o, f, h) -> {})) {
+            long now = SystemClock.elapsedRealtime();
+            long session = SystemClock.elapsedRealtimeNanos();
+            JSONObject carLife = new JSONObject().put("sessionNs", session - 1);
+            JSONObject carPlay = new JSONObject().put("sessionNs", session);
+            service.handle("HUD_START", carLife);
+            service.handle("HUD_LEASE", lease(now).put("sessionNs", session - 1));
+            service.handle("HUD_START", carPlay);
+            service.handle("HUD_LEASE", lease(now).put("sessionNs", session));
+            assertThrows(IOException.class, () -> service.handle("HUD_START", carLife));
+            assertThrows(IOException.class, () -> service.handle("HUD_LEASE", lease(now).put("sessionNs", session - 1)));
+            assertThrows(IOException.class, () -> service.handle("HUD_RELEASE", carLife));
+            assertThrows(IOException.class, () -> service.handle("HUD_RELEASE", new JSONObject()));
+            assertTrue(service.handle("HUD_STATUS", carPlay).getBoolean("requested"));
+            service.handle("HUD_RELEASE", carPlay);
+            assertThrows(IOException.class, () -> service.handle("HUD_START", carPlay));
+            assertFalse(service.handle("HUD_STATUS", carPlay).getBoolean("requested"));
+        }
+    }
+
     private JSONObject lease(long now) throws Exception {
         return new JSONObject().put("active", true).put("issuedMs", now);
     }

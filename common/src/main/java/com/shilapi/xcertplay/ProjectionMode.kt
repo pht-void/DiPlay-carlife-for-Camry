@@ -24,6 +24,7 @@ internal enum class ProjectionMode {
 
         fun save(context: Context, mode: ProjectionMode) {
             prefs(context).edit().putString("protocol", mode.name).apply()
+            ProjectionDiagnostics.record("projection", "selected=$mode")
         }
 
         fun wireless(context: Context): LifeWireless {

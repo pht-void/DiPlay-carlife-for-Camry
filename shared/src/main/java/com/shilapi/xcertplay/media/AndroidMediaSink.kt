@@ -25,6 +25,7 @@ import com.shilapi.xcertplay.airplay.VideoCodec
 import com.shilapi.xcertplay.airplay.toHexString
 import com.shilapi.xcertplay.compat.AudioFocusRequestCompat
 import com.shilapi.xcertplay.hud.BydBluetoothSuspend
+import com.shilapi.xcertplay.pioneer.ProjectionEvents
 import com.shilapi.xcertplay.vehicle.api.AudioRouteController
 import com.shilapi.xcertplay.vehicle.runtime.VehicleAudioRouting
 import java.io.Closeable
@@ -41,13 +42,14 @@ import java.util.concurrent.TimeUnit
 internal fun audioTrackAttributesForFocus(track: AudioTrack, configured: AudioAttributes): AudioAttributes =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) track.audioAttributes else configured
 
-/** Owns one focus request for all eligible tracks in a CarPlay sink. */
+/** Owns primary and independent speech focus for one projection session. */
 internal class AudioFocusCoordinator(
     context: Context?,
     private val enabled: Boolean,
     private val muteMediaOnTransientLoss: Boolean = true,
     private val report: (String) -> Unit = {},
     private val audioRouting: AudioRouteController = VehicleAudioRouting.selected,
+    private val carLife: Boolean = false,
 ) {
     private data class Entry(val channel: AudioChannel, val attributes: AudioAttributes, var appliedVolume: Float = FULL_VOLUME)
 
@@ -88,6 +90,7 @@ internal class AudioFocusCoordinator(
                     AudioManager.AUDIOFOCUS_GAIN -> "restore_volume"
                     else -> "keep"
                 }} sendsMediaCommand=false elapsedMs=${android.os.SystemClock.elapsedRealtime()}") }
+            ProjectionEvents.record("audio", "focus=change channel=$requestedChannel change=$change")
             when (change) {
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> setMediaVolume(DUCKED_VOLUME)
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
@@ -116,20 +119,23 @@ internal class AudioFocusCoordinator(
             if (channel == AudioChannel.NAVIGATION || channel == AudioChannel.ASSISTANT) {
                 runCatching { report("Audio: preserving Pioneer source channel=$channel streamType=$focusStream") }
             }
-            ensureVehicleSource(channel)
+            // CarLife already selects the source asynchronously on its routing worker.
+            if (!carLife) ensureVehicleSource(channel)
         }
         if (channel != AudioChannel.PHONE && audioRouting.independentSpeechFocus(attributes)) {
             independentSpeechTracks.add(track)
             if (independentSpeechRequest == null) {
                 val speechListener = AudioManager.OnAudioFocusChangeListener { change ->
+                    ProjectionEvents.record("audio", "focus=speech change=$change")
                     report("Audio: independent speech focus change=$change")
                 }
                 val next = AudioFocusRequestCompat(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
                     attributes, speechListener, Handler(Looper.getMainLooper()), focusStream)
-                independentSpeechRequest = next
                 val result = next.request(manager)
+                if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) independentSpeechRequest = next
                 report("Audio: independent speech focus requested streamType=$focusStream granted=$result")
             }
+            if (carLife) active.forEach { (current, entry) -> applyMediaVolume(current, entry) }
             return
         }
         active[track] = Entry(channel, attributes)
@@ -140,6 +146,11 @@ internal class AudioFocusCoordinator(
         // The isolated playback guard pauses only already registered player peers. Never send
         // ACTION_MEDIA_BUTTON here: Android cold-starts the original music Application for it.
     }
+
+    @Synchronized
+    fun hasFocusRequest(track: AudioTrack): Boolean =
+        if (track in independentSpeechTracks) independentSpeechRequest != null
+        else track in active && request != null
 
     @Synchronized
     fun ensureVehicleSource(channel: AudioChannel) {
@@ -196,6 +207,7 @@ internal class AudioFocusCoordinator(
         if (independentSpeechTracks.remove(track) && independentSpeechTracks.isEmpty()) {
             manager?.let { independentSpeechRequest?.abandon(it) }
             independentSpeechRequest = null
+            if (carLife) active.forEach { (current, entry) -> applyMediaVolume(current, entry) }
             runCatching { report("Audio: independent speech focus released mediaTracks=${active.values.count { it.channel == AudioChannel.MEDIA }} primary=$requestedChannel") }
         }
         if (active.remove(track) != null) {
@@ -264,6 +276,10 @@ internal class AudioFocusCoordinator(
         request = next
         requestedChannel = primary.channel
         val result = manager?.let(next::request)
+        if (carLife && result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            request = null
+            requestedChannel = null
+        }
         if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) setMediaVolume(FULL_VOLUME)
         val line = "Audio: focus requested channel=${if (primary.channel == AudioChannel.PHONE) "CALL" else primary.channel.name} gain=$gain granted=$result activeTracks=${active.size} streamType=${focusStream ?: "usage"}"
         Log.i(TAG, line)
@@ -278,7 +294,12 @@ internal class AudioFocusCoordinator(
     private fun applyMediaVolume(track: AudioTrack, entry: Entry) {
         // Telephony and assistant speech remain audible, and navigation never enters this map.
         // This changes only the renderer's relative gain, never Android's user stream volume.
-        val volume = if (com.shilapi.xcertplay.pioneer.PioneerAudioExperiments.current().muteLocalMedia && active.values.any { it.isVehicleCall() }) 0f else mediaVolume
+        val volume = when {
+            com.shilapi.xcertplay.pioneer.PioneerAudioExperiments.current().muteLocalMedia &&
+                active.values.any { it.isVehicleCall() } -> 0f
+            carLife && independentSpeechTracks.isNotEmpty() -> minOf(mediaVolume, DUCKED_VOLUME)
+            else -> mediaVolume
+        }
         if (entry.channel != AudioChannel.MEDIA || entry.appliedVolume == volume) return
         val applied = runCatching { track.setStereoVolume(volume, volume) == AudioTrack.SUCCESS }.getOrDefault(false)
         runCatching { report("Audio: media gain previous=${entry.appliedVolume} requested=$volume applied=$applied vehicleCall=${active.values.any { it.isVehicleCall() }} elapsedMs=${android.os.SystemClock.elapsedRealtime()}") }
@@ -2392,6 +2413,7 @@ private class AudioRenderer(
         }
         diagnosticStage = "track-attributes"
         trackAttributes = audioTrackAttributesForFocus(built, attributes)
+        ProjectionEvents.record("audio", "track=$mappedChannel stream=${built.streamType}")
         diagnosticStage = "track-capacity"
         val capacityBytes = built.bufferSizeInFrames * frameBytes
         startThresholdBytes = MediaAudioBuffer.startBytesFor(plan.startBytes, capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)

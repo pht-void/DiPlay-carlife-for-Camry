@@ -316,6 +316,41 @@ def dex_number(name: str) -> int | None:
     return None
 
 
+def class_descriptors(dex: bytes) -> set[bytes]:
+    """Read class_defs, not references to types that may be absent at runtime."""
+    def u32(offset: int) -> int:
+        return struct.unpack_from("<I", dex, offset)[0]
+
+    strings, types = u32(60), u32(68)
+    count, definitions = u32(96), u32(100)
+    result = set()
+    for index in range(count):
+        class_index = u32(definitions + 32 * index)
+        string_index = u32(types + 4 * class_index)
+        offset = u32(strings + 4 * string_index)
+        while dex[offset] & 0x80:  # Skip the ULEB128 length.
+            offset += 1
+        result.add(dex[offset + 1:dex.index(0, offset + 1)])
+    return result
+
+
+def verify_components(base: zipfile.ZipFile, runtime_dex: list[bytes]) -> None:
+    stubs = Path(__file__).resolve().parents[2] / "mobile/src/carlifeStubs/java"
+    components = {
+        ("L" + path.relative_to(stubs).with_suffix("").as_posix() + ";").encode()
+        for path in stubs.rglob("*.java")
+    }
+    if not components:
+        raise SystemExit("Missing CarLife manifest component declarations")
+    for name in base.namelist():
+        if dex_number(name) and components.intersection(class_descriptors(base.read(name))):
+            raise SystemExit("CarLife component already in base APK. Check compileOnly and base selection.")
+    for dex in runtime_dex:
+        components.difference_update(class_descriptors(dex))
+    if components:
+        raise SystemExit(f"Missing CarLife component definitions: {sorted(components)}")
+
+
 def copy_entry(
     output: zipfile.ZipFile,
     name: str,
@@ -350,6 +385,12 @@ def main() -> None:
         runtime_dex = [path.read_bytes() for path in sorted((args.runtime / "dex").glob("*.dex"))]
         if not runtime_dex:
             raise SystemExit("Missing CarLife runtime DEX")
+        verify_components(base, runtime_dex)
+        audio_callbacks = (b"managesFocus", b"trackCreated", b"trackStarted", b"trackEnded")
+        expects_focus = any(b"managesFocus" in base.read(name) for name in base_names if dex_number(name))
+        runtime_focus = {name for name in audio_callbacks if any(name in dex for dex in runtime_dex)}
+        if (expects_focus and len(runtime_focus) != len(audio_callbacks)) or (not expects_focus and b"managesFocus" in runtime_focus):
+            raise SystemExit("Incompatible CarLife audio callbacks. Rebuild base and runtime together.")
         handoff = b"Lcom/shilapi/xcertplay/CarLifeUsbHandoff;"
         if any(handoff in base.read(name) for name in base_names if dex_number(name)):
             required = (handoff, b"scannerDevice", b"bindTransport", b"acceptsTransport", b"permitSelection")

@@ -26,6 +26,8 @@ for base in (pioneer, wireless):
             continue
         source = path.read_text()
         name = path.name
+        if re.search(r'PioneerRootSession(?:\.INSTANCE)?\.request\s*\([^,]+,\s*"HUD_(?:START|LEASE|RELEASE)"', source):
+            errors.append(f'{path.relative_to(root)}: HUD mutations must use the session-bound PioneerHudFilter')
         if re.search(r'PioneerRootDispatcher(?:\.INSTANCE)?\.dispatch\s*\(', source) and name != 'PioneerRootSession.kt':
             errors.append(f'{path.relative_to(root)}: root dispatch bypasses PioneerRootSession')
         if 'pioneer.pfilesdoperator' in source and name != 'PioneerRootDispatcher.kt':
