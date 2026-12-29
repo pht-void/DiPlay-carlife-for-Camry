@@ -613,6 +613,33 @@ def route_navigation(root: Path) -> None:
     path.write_text(text.replace(marker, marker + hook), encoding="utf-8")
 
 
+def isolate_services(root: Path) -> None:
+    directory = root / "com/muyetuge/carlifevehicle/service"
+    for name, registers in (("MainService", 7), ("BaseService", 9)):
+        path = directory / f"{name}.smali"
+        code = path.read_text(encoding="utf-8")
+        entry = f".method public final onStartCommand(Landroid/content/Intent;II)I\n    .registers {registers}"
+        if code.count(entry) != 1 or ":diplay_service" in code:
+            raise ValueError(f"Unexpected {name} start command")
+        guard = """
+    invoke-static {p0}, Lcom/shilapi/xcertplay/CarLifeSession;->serviceAllowed(Landroid/content/Context;)Z
+    move-result v0
+    if-nez v0, :diplay_service
+    invoke-virtual {p0, p3}, Landroid/app/Service;->stopSelf(I)V
+    const/4 v0, 0x2
+    return v0
+    :diplay_service"""
+        if name == "MainService":
+            guard += """
+    invoke-static {}, Lcom/shilapi/xcertplay/CarLifeSession;->serviceMayConnect()Z
+    move-result v0
+    if-nez v0, :diplay_connect
+    const/4 v0, 0x2
+    return v0
+    :diplay_connect"""
+        path.write_text(code.replace(entry, entry + guard), encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-apk", required=True, type=Path)
@@ -656,6 +683,7 @@ def main() -> None:
             if updated != text:
                 path.write_text(updated, encoding="utf-8", errors="surrogateescape")
                 rewritten_files += 1
+        isolate_services(root)
         fix_usb_permission(root)
         fix_usb_session(root)
         route_reconnect(root)

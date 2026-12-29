@@ -57,7 +57,7 @@ internal object CarLifeStartup {
         type: Int,
         attached: () -> Boolean,
     ): TransportAction = when {
-        usb && (type != 2 || stopped) -> TransportAction.USB
+        usb && (type != 2 || stopped || !attached()) -> TransportAction.USB
         stopped && !wireless && !attached() -> TransportAction.RESUME
         else -> TransportAction.NONE
     }

@@ -9,6 +9,32 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [25])
 class CarLifeSdkRouteTest {
+    @Test fun serviceCannotReconnectDuringUsbHandoffOrStopUsbOnLateWirelessEvent() {
+        CarLifeSession.activate()
+        try {
+            check(CarLifeSession.serviceMayConnect())
+            CarLifeSession.usbHandoff = true
+            check(CarLifeSession.releaseForCarPlay())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(4))
+            check(CarLifeSession.recovering())
+            check(!CarLifeSession.serviceMayConnect())
+            CarLifeSession.usbHandoff = false
+            check(CarLifeSession.claim(CarLifeTransport.USB))
+            CarLifeSession.activate(newTransport = true)
+            check(!CarLifeSession.serviceMayConnect())
+            val sdk = Receiver()
+            val event = CarLifeSession::class.java.getDeclaredMethod("changed", Any::class.java, String::class.java)
+            event.isAccessible = true
+            event.invoke(CarLifeSession, sdk, "onConnectionEstablished")
+            check(sdk.stops == 0)
+            check(CarLifeSession.currentTransport() == CarLifeTransport.USB)
+            check(!CarLifeSession.connected())
+        } finally {
+            CarLifeSession.manualDisconnect()
+            CarLifeSession.activate()
+        }
+    }
+
     @Test fun transitionProtectionSurvivesReleaseButExpiresAndHonorsExplicitExit() {
         CarLifeSession.activate()
         CarLifeSession.protectTransition()

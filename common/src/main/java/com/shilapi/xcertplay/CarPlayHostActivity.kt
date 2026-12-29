@@ -6391,6 +6391,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun maybeStartCarPlay() {
         mainHandler.removeCallbacks(retryAfterCarLife)
+        if (isFinishing || isDestroyed || ProjectionMode.read(this) != ProjectionMode.CARPLAY) return
         if (shuttingDown.get() || pendingVehicleTeardown != null) return
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
             if (!adoptBackgroundSession()) mainHandler.postDelayed({ maybeStartCarPlay() }, 500)

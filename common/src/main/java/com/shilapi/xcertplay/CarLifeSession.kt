@@ -29,6 +29,9 @@ internal object CarLifeSession {
     @Volatile private var transitionUntil = 0L
     private val arbiter = CarLifeConnectionArbiter()
 
+    @Volatile var usbHandoff = false
+    @Volatile private var transportEpoch = 0L
+
     fun protectTransition() {
         transitionUntil = SystemClock.elapsedRealtime() + 1500L
     }
@@ -37,7 +40,7 @@ internal object CarLifeSession {
         transitionUntil = 0L
     }
 
-    fun transitionProtected() = SystemClock.elapsedRealtime() < transitionUntil
+    fun transitionProtected() = usbHandoff || SystemClock.elapsedRealtime() < transitionUntil
 
     @JvmStatic fun recovering(): Boolean = transitionProtected() ||
         (!suspended && !intentional && SystemClock.elapsedRealtime() < reconnectUntil)
@@ -49,6 +52,14 @@ internal object CarLifeSession {
         }
         activity.moveTaskToBack(nonRoot)
     }
+
+    @JvmStatic fun serviceAllowed(context: android.content.Context): Boolean =
+        ProjectionMode.read(context) == ProjectionMode.CARLIFE && !CarPlayBackgroundSession.hasProjection() &&
+            (!suspended || usbHandoff)
+
+    // The launcher explicitly selects USB. A restarted service must not reconnect the previous route.
+    @JvmStatic fun serviceMayConnect(): Boolean =
+        !suspended && !intentional && !usbHandoff && currentTransport() != CarLifeTransport.USB && !connected()
 
     @JvmStatic fun allowed(): Boolean = !suspended
     fun usbTicket(): Long? = generation.takeUnless { suspended || intentional }
@@ -84,6 +95,7 @@ internal object CarLifeSession {
     }
 
     @JvmStatic fun manualDisconnect() {
+        usbHandoff = false
         CarLifeDirect.stopInvites()
         endTransition()
         intentional = true
@@ -93,7 +105,8 @@ internal object CarLifeSession {
         arbiter.release()
     }
 
-    fun activate() {
+    fun activate(newTransport: Boolean = false) {
+        if (newTransport) transportEpoch++
         cancel()
         intentional = false
         suspended = false
@@ -105,6 +118,7 @@ internal object CarLifeSession {
         arbiter.release()
         if (suspended && stopped) return true
         suspended = true
+        transportEpoch++
         PioneerCarLife.stop()
         val directStopped = observed?.let { sdk ->
             runCatching { CarLifeDirect.releasePending(sdk) }
@@ -214,11 +228,13 @@ internal object CarLifeSession {
                 "equals" -> proxy === args?.firstOrNull()
                 "toString" -> "DiPlayConnectionListener"
                 else -> {
-                    if (Looper.myLooper() == main.looper) {
-                        if (observed === sdk) changed(sdk, method.name)
-                    } else {
-                        main.post { if (observed === sdk) changed(sdk, method.name) }
+                    val epoch = transportEpoch
+                    fun deliver() {
+                        if (epoch == transportEpoch && observed === sdk && !suspended && !intentional) {
+                            changed(sdk, method.name)
+                        }
                     }
+                    if (Looper.myLooper() == main.looper) deliver() else main.post { deliver() }
                     null
                 }
             }
@@ -275,7 +291,9 @@ internal object CarLifeSession {
                 }
                 if (!arbiter.acceptSdkRoute(transport, established != null, confirmed(sdk, type))) {
                     Log.w("CarLifeSession", "Ignoring competing transport " + transport + " owner=" + arbiter.current())
-                    if (established == null) runCatching { sdk.javaClass.getMethod("stopConnect").invoke(sdk) }
+                    if (established == null && arbiter.current() != CarLifeTransport.USB) {
+                        runCatching { sdk.javaClass.getMethod("stopConnect").invoke(sdk) }
+                    }
                     return
                 }
                 CarLifeDirect.stopInvites()

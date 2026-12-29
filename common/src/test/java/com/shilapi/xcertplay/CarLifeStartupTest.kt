@@ -6,6 +6,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CarLifeStartupTest {
+    @Test fun usbRequestRestartsIdleReceiverButPreservesAttachedAccessory() {
+        assertEquals(TransportAction.USB,
+            CarLifeStartup.transportAction(usb = true, wireless = false, stopped = false, type = 2) { false })
+        assertEquals(TransportAction.NONE,
+            CarLifeStartup.transportAction(usb = true, wireless = false, stopped = false, type = 2) { true })
+    }
+
     @Test fun usbAttachPreemptsUnobservedWirelessLaunch() {
         assertEquals(true, CarLifeStartup.usbPreemptsLaunch(true, true, null))
         assertEquals(true, CarLifeStartup.usbPreemptsLaunch(true, true, CarLifeTransport.WIFI_DIRECT))
