@@ -76,6 +76,7 @@
 
         <activity
             android:name="com.muyetuge.carlifevehicle.activity.MainActivity"
+            android:process=":carlife"
             android:configChanges="density|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="false"
@@ -84,17 +85,20 @@
 
         <service
             android:name="com.muyetuge.carlifevehicle.service.MainService"
+            android:process=":carlife"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="false" />
 
         <service
             android:name="com.muyetuge.carlifevehicle.service.BaseService"
+            android:process=":carlife"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
         <provider
             android:name="carlife.androidx.startup.InitializationProvider"
+            android:process=":carlife"
             android:authorities="${applicationId}.carlife-startup"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="false">
@@ -111,6 +115,7 @@
 
         <activity
             android:name="com.shilapi.xcertplay.CarLifeUsbAttachActivity"
+            android:process=":carlife"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="true"
             android:theme="@android:style/Theme.NoDisplay">
@@ -123,6 +128,7 @@
 
         <receiver
             android:name="com.shilapi.xcertplay.CarLifeUsbRouter"
+            android:process=":carlife"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="true">
             <intent-filter>
@@ -130,6 +136,18 @@
                 <action android:name="android.hardware.usb.action.USB_DEVICE_DETACHED" />
             </intent-filter>
         </receiver>
+
+        <provider
+            android:name="com.shilapi.xcertplay.ProjectionStateProvider"
+            android:authorities="${applicationId}.projection-state"
+            android:enabled="${carlifeComponentsEnabled}"
+            android:exported="false" />
+
+        <receiver
+            android:name="com.shilapi.xcertplay.CarLifeCommandReceiver"
+            android:enabled="${carlifeComponentsEnabled}"
+            android:exported="false"
+            android:process=":carlife" />
     </application>
 
 </manifest>

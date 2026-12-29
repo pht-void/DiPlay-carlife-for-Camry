@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 
 internal object CarLifeModeSwitch {
     private const val REQUEST = "carlife_switch_to_carplay"
-    private val token = Binder()
+    val token = Binder()
     private var button: Button? = null
 
     fun consume(intent: Intent): Boolean {
@@ -45,7 +45,7 @@ internal object CarLifeModeSwitch {
                 activity.startActivity(Intent(activity, DiPlayActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     .putExtra("page", "home")
-                    .putExtras(Bundle().apply { putBinder(REQUEST, token) }))
+                    .putExtras(Bundle().apply { putBinder(REQUEST, CarLifeProcess.switchToken(activity)) }))
                 activity.finish()
             }
         }

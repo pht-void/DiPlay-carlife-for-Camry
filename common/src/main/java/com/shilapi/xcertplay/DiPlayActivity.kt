@@ -916,7 +916,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         pausedForAdbSwitchChange = false
         recordCamryBootDraw()
         if (page == "home" && CarLifeModeSwitch.consume(intent) &&
-            ProjectionMode.read(this) == ProjectionMode.CARLIFE && !CarLifeSession.connected()) {
+            ProjectionMode.read(this) == ProjectionMode.CARLIFE) {
             initialLaunch = false
             selectProtocol(ProjectionMode.CARPLAY)
             return
@@ -1064,7 +1064,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         when (previous) {
             ProjectionMode.CARLIFE -> {
-                CarLifeLauncher.releaseThen(failed = {
+                CarLifeProcess.release(this, failed = {
                     switchingProtocol = false
                     toast(getString(R.string.protocol_release_failed))
                 }, complete = complete)

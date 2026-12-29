@@ -24,8 +24,11 @@ object Disclaimer {
     }
 
     /** Existing acceptance from any older build also counts as already shown. */
-    fun acceptedForCurrentVersion(context: Context): Boolean =
+    fun acceptedForCurrentVersion(context: Context): Boolean = if (CarLifeProcess.remote) {
+        CarLifeProcess.state(context, "accepted").getBoolean("value")
+    } else {
         prefs(context).getBoolean(KEY_SHOWN, false) || prefs(context).getLong(KEY_ACCEPTED_VERSION, -1L) >= 0
+    }
 
     fun markShown(context: Context) {
         prefs(context).edit().putBoolean(KEY_SHOWN, true).apply()

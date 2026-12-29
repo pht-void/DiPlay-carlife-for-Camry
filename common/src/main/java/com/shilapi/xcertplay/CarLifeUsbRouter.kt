@@ -147,7 +147,7 @@ class CarLifeUsbRouter : BroadcastReceiver() {
                     lastNode = null
                     CarLifeLauncher.recoverRemovedUsb()
                 } else if (mode == ProjectionMode.CARPLAY && detached == CarLifeUsbMatcher.Result.APPLE &&
-                    !appleAttached(app)) CarPlayBackgroundSession.usbRemoved()
+                    !appleAttached(app)) CarLifeProcess.appleDisconnected(app)
             }, 1800L)
             return
         }

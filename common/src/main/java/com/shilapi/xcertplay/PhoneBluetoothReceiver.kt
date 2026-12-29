@@ -34,8 +34,7 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
         }.getOrDefault(PhoneProfiles.Hint.UNKNOWN)
         if (protocol == ProjectionMode.CARLIFE && intent.action == BluetoothDevice.ACTION_ACL_CONNECTED &&
             hint == PhoneProfiles.Hint.ANDROID_NAME) {
-            CarLifeTiming.detected(address)
-            if (DiPlayPreferences.autoConnect(context)) CarLifeDirect.bluetoothConnected(address)
+            CarLifeProcess.bluetooth(context, address)
         }
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED ||
             !DiPlayPreferences.connectOnPhoneBluetooth(context) || CarPlayBackgroundSession.hasProjection() ||
@@ -45,7 +44,7 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
                 Disclaimer.acceptedForCurrentVersion(context) &&
                 !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() &&
                 runCatching { device.bluetoothClass?.majorDeviceClass == android.bluetooth.BluetoothClass.Device.Major.PHONE }.getOrDefault(false)) {
-                CarLifeLauncher.startSelected(context)
+                CarLifeProcess.start(context, automatic = true, onlyIfIdle = true)
             }
             return
         }

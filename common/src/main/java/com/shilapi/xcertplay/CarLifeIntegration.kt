@@ -18,15 +18,25 @@ import java.lang.ref.WeakReference
 class CamryApplication : Application() {
     private var installed = false
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        val process = if (Build.VERSION.SDK_INT >= 28) getProcessName() else {
+            java.io.File("/proc/self/cmdline").inputStream().bufferedReader().use {
+                it.readLine()?.substringBefore(0.toChar())
+            }
+        }
+        CarLifeProcess.remote = process == base.packageName + ":carlife"
+    }
+
     override fun onCreate() {
         super.onCreate()
-        if (ProjectionMode.read(this) == ProjectionMode.CARLIFE) {
-            if (Build.VERSION.SDK_INT >= 29) CarLifeLauncher.install(this) else enableCarLife()
-        }
+        if (!CarLifeProcess.remote) return
+        CarLifeLauncher.install(this)
+        if (Build.VERSION.SDK_INT < 29 && ProjectionMode.read(this) == ProjectionMode.CARLIFE) enableCarLife()
     }
 
     fun enableCarLife() {
-        if (installed) return
+        if (!CarLifeProcess.remote || installed) return
         installed = true
         CarLifeDirect.install(this)
         CarLifeRuntime.attach(baseContext)
@@ -233,6 +243,12 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     }
 
     fun startSelected(context: Context, automatic: Boolean = true) {
+        if (!CarLifeProcess.remote) {
+            if (!CarPlayBackgroundSession.hasProjection() && ProjectionMode.read(context) == ProjectionMode.CARLIFE) {
+                CarLifeProcess.start(context, automatic)
+            }
+            return
+        }
         if (releasing || ProjectionMode.read(context) != ProjectionMode.CARLIFE ||
             !Disclaimer.acceptedForCurrentVersion(context) || CarPlayBackgroundSession.hasProjection()) return
         if (CarLifeUsbRouter.startupRoute(context) == CarLifeUsbMatcher.Result.CARLIFE) {
