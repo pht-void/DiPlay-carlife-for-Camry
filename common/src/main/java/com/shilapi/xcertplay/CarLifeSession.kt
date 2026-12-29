@@ -31,6 +31,60 @@ internal object CarLifeSession {
 
     @Volatile var usbHandoff = false
     @Volatile private var transportEpoch = 0L
+    @Volatile private var binding: Binding? = null
+    private var selectingUsb = false
+    private var directPhone: String? = null
+    private var wirelessRecovery = false
+
+    private class Binding(val transport: Any, val epoch: Long)
+
+    // SDK transport instances are replaced by configConnectType, while the SDK singleton is reused.
+    @JvmStatic fun bindTransport(transport: Any) {
+        binding = Binding(transport, transportEpoch)
+    }
+
+    @JvmStatic fun acceptsTransport(transport: Any, detach: Boolean): Boolean {
+        val bound = binding ?: return false
+        if (bound.transport !== transport) return false
+        // stopConnect still has to detach the old dispatcher during release.
+        return detach || (bound.epoch == transportEpoch && !suspended && !intentional)
+    }
+
+    @JvmStatic fun permitSelection(type: Int): Boolean =
+        if (type == 2) Looper.myLooper() == main.looper && selectingUsb && CarLifeUsbHandoff.handshaking()
+        else !CarLifeUsbHandoff.ownsRoute() && !suspended && !intentional
+
+    fun ownsScanner(scanner: Any): Boolean {
+        val bound = binding ?: return false
+        if (!acceptsTransport(bound.transport, false) || currentTransport() != CarLifeTransport.USB) return false
+        return runCatching {
+            bound.transport.javaClass.getDeclaredField("scanner").apply { isAccessible = true }
+                .get(bound.transport) === scanner
+        }.getOrDefault(false)
+    }
+
+    fun recoveringWireless() = wirelessRecovery || pending != null && currentTransport() != CarLifeTransport.USB
+    fun manuallyDisconnected() = intentional
+    fun wirelessIdentity() = directPhone.takeIf { established == CarLifeTransport.WIFI_DIRECT }
+
+    fun retainWirelessIfConnected(): Boolean {
+        val sdk = observed ?: return false
+        return runCatching {
+            if (sdk.javaClass.getMethod("isConnected").invoke(sdk) != true) return false
+            val route = when (sdk.javaClass.getMethod("getConnectionType").invoke(sdk)) {
+                5 -> CarLifeTransport.WIFI_HOTSPOT
+                9 -> CarLifeTransport.WIFI_DIRECT
+                else -> return false
+            }
+            if (!arbiter.claim(route)) return false
+            binding?.let { bindTransport(it.transport) }
+            established = route
+            suspended = false
+            stopped = false
+            usbHandoff = false
+            true
+        }.getOrDefault(false)
+    }
 
     fun protectTransition() {
         transitionUntil = SystemClock.elapsedRealtime() + 1500L
@@ -40,7 +94,8 @@ internal object CarLifeSession {
         transitionUntil = 0L
     }
 
-    fun transitionProtected() = usbHandoff || SystemClock.elapsedRealtime() < transitionUntil
+    fun transitionProtected() = usbHandoff || (CarLifeUsbHandoff.ownsRoute() && !connected()) ||
+        SystemClock.elapsedRealtime() < transitionUntil
 
     @JvmStatic fun recovering(): Boolean = transitionProtected() ||
         (!suspended && !intentional && SystemClock.elapsedRealtime() < reconnectUntil)
@@ -55,21 +110,17 @@ internal object CarLifeSession {
 
     @JvmStatic fun serviceAllowed(context: android.content.Context): Boolean =
         ProjectionMode.read(context) == ProjectionMode.CARLIFE && !CarPlayBackgroundSession.hasProjection() &&
-            (!suspended || usbHandoff)
+            (!suspended || usbHandoff) && (context.applicationContext as? CamryApplication)?.enableCarLife(fromService = true) == true
 
     // The launcher explicitly selects USB. A restarted service must not reconnect the previous route.
     @JvmStatic fun serviceMayConnect(): Boolean =
-        !suspended && !intentional && !usbHandoff && currentTransport() != CarLifeTransport.USB && !connected()
+        !suspended && !intentional && !usbHandoff && !CarLifeUsbHandoff.ownsRoute() &&
+            currentTransport() != CarLifeTransport.USB && !connected()
 
     @JvmStatic fun allowed(): Boolean = !suspended
     fun usbTicket(): Long? = generation.takeUnless { suspended || intentional }
     fun currentTransport(): CarLifeTransport? = arbiter.current()
     fun connected() = established != null
-    fun wasUsb() = !suspended && !intentional && (currentTransport() == CarLifeTransport.USB ||
-        currentTransport() == null && observed?.let { sdk ->
-            runCatching { sdk.javaClass.getMethod("getConnectionType").invoke(sdk) == 2 }.getOrDefault(false)
-        } == true)
-
     fun idle(): Boolean {
         val sdk = observed ?: return true
         return runCatching {
@@ -82,7 +133,10 @@ internal object CarLifeSession {
         val transport = if (mode == LifeWireless.DIRECT) CarLifeTransport.WIFI_DIRECT else CarLifeTransport.WIFI_HOTSPOT
         arbiter.acceptSdkRoute(transport, locked = connected(), confirmed = true)
     }
-    fun releaseClaim(transport: CarLifeTransport) = arbiter.release(transport)
+    fun releaseClaim(transport: CarLifeTransport) {
+        if (transport != CarLifeTransport.USB && currentTransport() == transport) wirelessRecovery = true
+        arbiter.release(transport)
+    }
 
     private fun cancel() {
         directRecovery.cancel()
@@ -95,6 +149,10 @@ internal object CarLifeSession {
     }
 
     @JvmStatic fun manualDisconnect() {
+        wirelessRecovery = false
+        CarLifeUsbHandoff.cancel(pause = true)
+        CarLifeLauncher.cancelLaunch()
+        transportEpoch++
         usbHandoff = false
         CarLifeDirect.stopInvites()
         endTransition()
@@ -106,6 +164,7 @@ internal object CarLifeSession {
     }
 
     fun activate(newTransport: Boolean = false) {
+        wirelessRecovery = false
         if (newTransport) transportEpoch++
         cancel()
         intentional = false
@@ -113,10 +172,11 @@ internal object CarLifeSession {
     }
 
     fun releaseForCarPlay(): Boolean {
+        wirelessRecovery = false
         CarLifeDirect.stopInvites()
         established = null
         arbiter.release()
-        if (suspended && stopped) return true
+        if (suspended && stopped && idle()) return true
         suspended = true
         transportEpoch++
         PioneerCarLife.stop()
@@ -142,27 +202,30 @@ internal object CarLifeSession {
             sdk.javaClass.getMethod("isAttached").invoke(sdk) == true
         }
         when (action) {
-            CarLifeStartup.TransportAction.USB ->
-                sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 2)
+            CarLifeStartup.TransportAction.USB -> {
+                selectingUsb = true
+                try {
+                    sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 2)
+                } finally {
+                    selectingUsb = false
+                }
+            }
             CarLifeStartup.TransportAction.RESUME -> sdk.javaClass.getMethod("connect").invoke(sdk)
             CarLifeStartup.TransportAction.NONE -> Unit
         }
         stopped = false
     }
 
-    @JvmStatic fun schedule(reconnect: Runnable) {
+    @JvmStatic fun schedule(reconnect: Runnable, owner: Any) {
         val ticket = generation
+        fun valid() = ticket == generation && acceptsTransport(owner, false) && !CarLifeUsbHandoff.ownsRoute()
+        if (!valid()) return
         main.post {
-            if (ticket != generation || suspended || intentional || pending != null || attempts >= delays.size) return@post
+            if (!valid() || pending != null || attempts >= delays.size) return@post
             val retry = Runnable {
                 pending = null
-                if (ticket != generation || suspended || intentional || CarPlayBackgroundSession.hasProjection()) return@Runnable
+                if (!valid() || CarPlayBackgroundSession.hasProjection()) return@Runnable
                 val sdk = observed ?: return@Runnable
-                if (wasUsb() && CarLifeLauncher.recoverRemovedUsb()) return@Runnable
-                if (CarLifeUsbAttachActivity.waitingForPermission()) {
-                    schedule(reconnect)
-                    return@Runnable
-                }
                 if (waitingWireless() == LifeWireless.DIRECT &&
                     (CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio())) return@Runnable
                 attempts++
@@ -171,8 +234,9 @@ internal object CarLifeSession {
                         reconnect.run()
                     }
                 }.onFailure {
+                    ProjectionDiagnostics.record("CarLife", "stage=retry_failed error=${it.javaClass.simpleName}")
                     Log.w("CarLifeSession", "Retry failed", it)
-                    if (ticket == generation) schedule(reconnect)
+                    if (valid()) schedule(reconnect, owner)
                 }
             }
             pending = retry
@@ -196,7 +260,10 @@ internal object CarLifeSession {
             CarLifeDirect.disconnected()
             runCatching {
                 sdk.javaClass.getMethod("setConnectType", Int::class.javaPrimitiveType).invoke(sdk, 9)
-            }.onFailure { Log.w("CarLifeSession", "Direct transport rebuild failed", it) }
+            }.onFailure {
+                ProjectionDiagnostics.record("CarLife", "stage=rebuild_failed error=${it.javaClass.simpleName}")
+                Log.w("CarLifeSession", "Direct transport rebuild failed", it)
+            }
         }
     }
 
@@ -228,9 +295,10 @@ internal object CarLifeSession {
                 "equals" -> proxy === args?.firstOrNull()
                 "toString" -> "DiPlayConnectionListener"
                 else -> {
-                    val epoch = transportEpoch
+                    val source = binding
                     fun deliver() {
-                        if (epoch == transportEpoch && observed === sdk && !suspended && !intentional) {
+                        if (source === binding && source?.epoch == transportEpoch &&
+                            observed === sdk && !suspended && !intentional) {
                             changed(sdk, method.name)
                         }
                     }
@@ -239,8 +307,14 @@ internal object CarLifeSession {
                 }
             }
         }
-        sdk.javaClass.getMethod("registerConnectionChangeListener", type).invoke(sdk, listener)
+        val previous = observed
         observed = sdk
+        try {
+            sdk.javaClass.getMethod("registerConnectionChangeListener", type).invoke(sdk, listener)
+        } catch (error: Exception) {
+            observed = previous
+            throw error
+        }
     }
 
     private fun verifyHotspotForeground(sdk: Any) {
@@ -265,7 +339,11 @@ internal object CarLifeSession {
                 CarLifeTiming.mark("attached")
             }
             "onConnectionDetached" -> {
+                ProjectionDiagnostics.record("CarLife", "stage=detached route=$established " +
+                    "suspended=$suspended intentional=$intentional")
+                if (currentTransport() == CarLifeTransport.USB) CarLifeUsbHandoff.lost()
                 val previous = established ?: return
+                wirelessRecovery = previous != CarLifeTransport.USB
                 established = null
                 arbiter.release(previous)
                 if (!suspended && !intentional) CarLifeTiming.begin(previous)
@@ -279,7 +357,12 @@ internal object CarLifeSession {
                 }
                 CarLifeExternalBridge.publishConnection(CarLifeConnectionEvent(previous, CarLifeConnectionPhase.DISCONNECTED))
             }
-            "onConnectionAuthenFailed", "onConnectionVersionNotSupprt" -> manualDisconnect()
+            "onConnectionAuthenFailed", "onConnectionVersionNotSupprt" -> {
+                ProjectionDiagnostics.record("CarLife", "stage=$event")
+                if (currentTransport() == CarLifeTransport.USB) {
+                    CarLifeUsbHandoff.failed(event, recoverable = false)
+                } else manualDisconnect()
+            }
             "onConnectionEstablished", "onConnectionReattached" -> {
                 if (suspended || intentional) return
                 val type = runCatching { sdk.javaClass.getMethod("getConnectionType").invoke(sdk) as Int }.getOrNull() ?: return
@@ -289,7 +372,10 @@ internal object CarLifeSession {
                     9 -> CarLifeTransport.WIFI_DIRECT
                     else -> return
                 }
+                if (transport == CarLifeTransport.USB && !CarLifeUsbHandoff.handshaking() &&
+                    established != CarLifeTransport.USB) return
                 if (!arbiter.acceptSdkRoute(transport, established != null, confirmed(sdk, type))) {
+                    ProjectionDiagnostics.record("CarLife", "stage=competing route=$transport owner=${arbiter.current()}")
                     Log.w("CarLifeSession", "Ignoring competing transport " + transport + " owner=" + arbiter.current())
                     if (established == null && arbiter.current() != CarLifeTransport.USB) {
                         runCatching { sdk.javaClass.getMethod("stopConnect").invoke(sdk) }
@@ -297,7 +383,11 @@ internal object CarLifeSession {
                     return
                 }
                 CarLifeDirect.stopInvites()
-                if (transport == CarLifeTransport.WIFI_DIRECT) CarLifeDirect.established()
+                if (transport == CarLifeTransport.WIFI_DIRECT) {
+                    if (established != transport) directPhone = CarLifeDirect.activePhone()
+                    CarLifeDirect.established()
+                }
+                if (transport == CarLifeTransport.USB) CarLifeUsbHandoff.connected()
                 activate()
                 PioneerCarLife.connected(transport)
                 if (transport == CarLifeTransport.WIFI_HOTSPOT) verifyHotspotForeground(sdk)

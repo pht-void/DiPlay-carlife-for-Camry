@@ -223,6 +223,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var homeCardTitle: TextView? = null
     private var homeConnectionHint: TextView? = null
     private var connectButton: Button? = null
+    private var usbRetryButton: Button? = null
     private var disconnectButton: Button? = null
     private var lastRunning: Boolean? = null
     private var pendingWireless = false
@@ -245,6 +246,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var testToneTrack: AudioTrack? = null
     private var toneStop: Runnable? = null
     private var exportButton: Button? = null
+    private var projectionExportButton: Button? = null
     private val feedbackBadges = mutableListOf<TextView>()
     private var feedbackSummary: TextView? = null
     private var rootScroll: ScrollView? = null
@@ -382,6 +384,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     // A denial still saves the report, only in DiPlay's own storage.
     private val reportStoragePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         exportDiagnostics()
+    }
+    // Preserve the selected report type even if Android recreates the activity during a prompt.
+    private val projectionExport = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) exportDiagnostics(uri, projectionOnly = true)
+    }
+    private val projectionStoragePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        exportDiagnostics(projectionOnly = true)
     }
 
     private var languagePreferenceAtCreate: String? = null
@@ -916,7 +925,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         pausedForAdbSwitchChange = false
         recordCamryBootDraw()
         if (page == "home" && CarLifeModeSwitch.consume(intent) &&
-            ProjectionMode.read(this) == ProjectionMode.CARLIFE) {
+            ProjectionMode.read(this) == ProjectionMode.CARLIFE && !CarLifeSession.connected()) {
             initialLaunch = false
             selectProtocol(ProjectionMode.CARPLAY)
             return
@@ -1062,14 +1071,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             page = "home"
             if (!isDestroyed && !isFinishing) recreate()
         }
+        val failed = {
+            switchingProtocol = false
+            if (!isFinishing && !isDestroyed) toast(getString(R.string.protocol_release_failed))
+        }
         when (previous) {
-            ProjectionMode.CARLIFE -> {
-                CarLifeProcess.release(this, failed = {
-                    switchingProtocol = false
-                    toast(getString(R.string.protocol_release_failed))
-                }, complete = complete)
-            }
-            ProjectionMode.CARPLAY -> CarPlayBackgroundSession.stopForCarLife { handler.post { complete() } }
+            ProjectionMode.CARLIFE -> CarLifeLauncher.releaseThen(failed = failed, complete = complete)
+            ProjectionMode.CARPLAY -> CarPlayProcess.releaseForCarLife(failed, complete)
             ProjectionMode.CHOOSE -> complete()
         }
     }
@@ -1081,6 +1089,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         content.addView(button(getString(R.string.open_carlife), true) {
             CarLifeLauncher.startSelected(this, automatic = false)
         }, matchButton(16, 62))
+        val retry = button(getString(R.string.carlife_usb_retry), false) {
+            CarLifeUsbRouter.retry(this)
+            refreshUsbRetry()
+        }
+        usbRetryButton = retry
+        refreshUsbRetry()
+        content.addView(retry, matchButton(10, 52))
         val options = listOf(R.string.life_direct, R.string.life_hotspot)
         LifeWireless.entries.forEach { mode ->
             content.addView(button(getString(options[mode.ordinal]), ProjectionMode.wireless(this) == mode) {
@@ -1241,10 +1256,12 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             (settingsSearchExpanded && settingsSearchBox?.hasFocus() == true)
         settingsSearchBox = null
         if (page != "settings") clearSettingsSearchState()
+        usbRetryButton = null
         status = null; connectButton = null; disconnectButton = null; lastRunning = null; carButtonCard = null
         reconnectBar = null
         readinessCard = null
         exportButton = null
+        projectionExportButton = null
         feedbackBadges.clear()
         feedbackSummary = null
         bydAdbControls = null
@@ -2598,6 +2615,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             feedbackSummary = summary
             card.addView(summary)
             card.addView(button(getString(R.string.feedback_records_title), false) { openFeedbackRecords() }, matchButton(6, 56))
+            projectionExportButton = button(getString(R.string.settings_export_projection_log), false) {
+                saveReportToDownloads(projectionOnly = true)
+            }.apply { isEnabled = !exportInProgress }
+            card.addView(projectionExportButton, matchButton(SETTINGS_BLOCK_GAP_DP, 60))
             exportButton = button(if (exportInProgress) getString(R.string.saving_report) else getString(R.string.save_diagnostic_report), false) {
                 saveReportToDownloads()
             }.apply { isEnabled = !exportInProgress }
@@ -2930,7 +2951,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                     AirPlayPersistence.loadNavigationAudioAttenuationDb(this))
             gainSlider.onSave = { db ->
                 AirPlayPersistence.saveNavigationAudioAttenuationDb(this, db)
-                CarPlayBackgroundSession.snapshot()?.sink?.setNavigationAttenuationDb(db)
+                if (CarPlayProcess.session != null) CarPlayProcess.command("attenuation", number = db)
+                else CarPlayBackgroundSession.snapshot()?.sink?.setNavigationAttenuationDb(db)
                 gainSlider.slider.contentDescription = gainTitle + ": " +
                     getString(R.string.settings_navigation_attenuation_value, db)
             }
@@ -3119,19 +3141,24 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                             if (content.url != next.url) {
                                 // The iPhone's own contents switch live. DiPlay's card over the map, and the
                                 // DiLink 5.1 layout (always the map), are set up at connection, so they reconnect.
-                                val controller = CarPlayBackgroundSession.snapshot()?.controller
+                                val session = CarPlayBackgroundSession.sessionIdentity()
                                 if (customCard || CarPlayClusterDisplay.usesCustomTurnCard(next) ||
-                                    DiLink51ClusterLayout.supported() || controller == null) {
+                                    DiLink51ClusterLayout.supported() || session == null) {
                                     markReconnectNeeded()
-                                } else controller.showDashboardContent(next.url) { applied ->
-                                    runOnUiThread {
-                                        if (!applied && request == clusterContentRequestVersion &&
-                                            !isFinishing && !isDestroyed &&
-                                            AirPlayPersistence.loadClusterContent(this) == next &&
-                                            CarPlayBackgroundSession.snapshot()?.controller === controller) {
-                                            markReconnectNeeded()
+                                } else {
+                                    val result: (Boolean) -> Unit = { applied ->
+                                        runOnUiThread {
+                                            if (!applied && request == clusterContentRequestVersion &&
+                                                !isFinishing && !isDestroyed &&
+                                                AirPlayPersistence.loadClusterContent(this) == next &&
+                                                CarPlayBackgroundSession.sessionIdentity() === session) {
+                                                markReconnectNeeded()
+                                            }
                                         }
                                     }
+                                    if (CarPlayProcess.session != null) {
+                                        CarPlayProcess.command("dashboard", text = next.url, done = result)
+                                    } else CarPlayBackgroundSession.snapshot()?.controller?.showDashboardContent(next.url, result)
                                 }
                             }
                         }
@@ -6245,13 +6272,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     // Saved without dropping CarPlay; the reconnect bar lets the driver choose when.
     private fun markReconnectNeeded() {
-        CarPlayBackgroundSession.snapshot()?.controller?.let(PendingReconnect::mark)
+        CarPlayBackgroundSession.sessionIdentity()?.let(PendingReconnect::mark)
         refreshReconnectBar()
     }
 
     private fun refreshReconnectBar() {
         reconnectBar?.visibility =
-            if (PendingReconnect.isPending(CarPlayBackgroundSession.snapshot()?.controller)) View.VISIBLE else View.GONE
+            if (PendingReconnect.isPending(CarPlayBackgroundSession.sessionIdentity())) View.VISIBLE else View.GONE
     }
 
     private fun reconnectBar(): View = row().apply {
@@ -6534,7 +6561,12 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             val session = CarPlayBackgroundSession.snapshot()
             val areas = session?.display?.viewAreas
             val target = to.edge?.let { areas?.withDock(it) }
-            if (CarPlayDock.movesLive(from, to) && areas != null && target != null) {
+            val remote = CarPlayProcess.session
+            if (remote != null && CarPlayDock.movesLive(from, to)) {
+                CarPlayProcess.command("dock", number = requireNotNull(to.edge)) { applied ->
+                    if (!applied && CarPlayProcess.session === remote && !isDestroyed) markReconnectNeeded()
+                }
+            } else if (CarPlayDock.movesLive(from, to) && areas != null && target != null) {
                 if (session.controller.showViewArea(target)) areas.use(target)
             } else {
                 markReconnectNeeded()
@@ -6804,7 +6836,12 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
     }
 
+    private fun refreshUsbRetry() {
+        usbRetryButton?.visibility = if (CarLifeUsbRouter.canRetry(this)) View.VISIBLE else View.GONE
+    }
+
     private fun refreshStatus() {
+        refreshUsbRetry()
         val running = CarPlayBackgroundSession.hasSession()
         // A USB session shares this card's status and Disconnect, but not its wireless title or Wi-Fi hint (#742).
         val wired = HomeCardTransport.wired(running, AirPlayPersistence.loadWirelessEnabled(this))
@@ -6845,32 +6882,44 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }, "adb-cluster-authorize").start()
     }
 
-    private fun reportFileName() = "DiPlay-${SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())}.txt"
-
-    private fun saveReportToDownloads() {
-        if (exportInProgress) return
-        if (DiagnosticExportStore.needsStoragePermission(this)) {
-            runCatching { reportStoragePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
-                .onFailure { exportDiagnostics() }
-        } else exportDiagnostics()
+    private fun reportFileName(projectionOnly: Boolean): String {
+        val prefix = if (projectionOnly) "DiPlay-Connection" else "DiPlay"
+        return "$prefix-${SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())}.txt"
     }
 
-    private fun chooseReportDestination() {
+    private fun saveReportToDownloads(projectionOnly: Boolean = false) {
+        if (exportInProgress) return
+        if (DiagnosticExportStore.needsStoragePermission(this)) {
+            val permission = if (projectionOnly) projectionStoragePermission else reportStoragePermission
+            runCatching { permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
+                .onFailure { exportDiagnostics(projectionOnly = projectionOnly) }
+        } else exportDiagnostics(projectionOnly = projectionOnly)
+    }
+
+    private fun chooseReportDestination() = launchReportPicker(projectionOnly = false)
+
+    private fun launchReportPicker(projectionOnly: Boolean) {
         // Some head units omit or disable DocumentsUI. Launch itself can throw, before
         // the result callback and the background writer's exception handler ever run.
         if (exportInProgress) return
-        runCatching { export.launch(reportFileName()) }.onFailure { exportDiagnostics() }
+        val picker = if (projectionOnly) projectionExport else export
+        runCatching { picker.launch(reportFileName(projectionOnly)) }
+            .onFailure { exportDiagnostics(projectionOnly = projectionOnly) }
     }
 
-    private fun exportDiagnostics(uri: Uri? = null) {
+    private fun exportDiagnostics(uri: Uri? = null, projectionOnly: Boolean = false) {
         if (exportInProgress) return
         exportInProgress = true
-        exportButton?.apply { isEnabled = false; text = getString(R.string.saving_report) }
+        exportButton?.isEnabled = false
+        projectionExportButton?.isEnabled = false
+        val activeButton = if (projectionOnly) projectionExportButton else exportButton
+        activeButton?.text = getString(R.string.saving_report)
         val appContext = applicationContext
-        val fileName = reportFileName()
+        val fileName = reportFileName(projectionOnly)
         Thread({
             val result = runCatching {
-                val report = diagnosticReportText(appContext)
+                val report = if (projectionOnly) ProjectionDiagnostics.report(appContext, version())
+                    else diagnosticReportText(appContext)
                 val savedReport = if (uri != null) {
                     DiagnosticExportStore.write(appContext.contentResolver, uri, report)
                     DiagnosticExportStore.SavedReport(uri)
@@ -6881,6 +6930,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 exportInProgress = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 exportButton?.apply { isEnabled = true; text = getString(R.string.save_diagnostic_report) }
+                projectionExportButton?.apply { isEnabled = true; text = getString(R.string.settings_export_projection_log) }
                 if (result.isSuccess) {
                     val (savedReport, report) = result.getOrThrow()
                     appDialogBuilder().setTitle(getString(R.string.diagnostic_report_saved))
@@ -6904,7 +6954,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 } else {
                     appDialogBuilder().setTitle(getString(R.string.could_not_save_the_report))
                         .setMessage(getString(R.string.check_that_storage_is_available_or_choose_another_save_loc))
-                        .setPositiveButton(getString(R.string.choose_location)) { _, _ -> chooseReportDestination() }
+                        .setPositiveButton(getString(R.string.choose_location)) { _, _ -> launchReportPicker(projectionOnly) }
                         .setNegativeButton(getString(R.string.close), null).show()
                 }
             }

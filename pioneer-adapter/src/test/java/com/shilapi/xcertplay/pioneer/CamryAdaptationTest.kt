@@ -52,6 +52,17 @@ class CamryAdaptationTest {
             CamryAdaptation.useRequestMode(JSONObject().put("camryAdaptation", "invalid"))
         }
     }
+    @Test fun remoteSessionKeepsRootPolicyUntilTheControllerCloses() {
+        CamryAdaptation.remoteSessionChanged(true)
+        try {
+            CamryAdaptation.save(context, CamryAdaptation.Mode.OFF)
+            assertTrue(CamryAdaptation.enabled())
+        } finally {
+            CamryAdaptation.remoteSessionChanged(false)
+        }
+        assertFalse(CamryAdaptation.enabled())
+    }
+
     @Test fun runningSessionKeepsItsPolicyUntilTeardownThenAppliesSavedChoice() {
         val session = PioneerWiredSession.begin(PioneerWiredSession.Backend.VPN)
         CamryAdaptation.save(context, CamryAdaptation.Mode.OFF)

@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConnectionTaskProgressTest {
+    @Test fun localTimingTracksStageTransitionsIndependentlyOfTelemetryAndTaskDetails() {
+        var now = 100L
+        val stages = mutableListOf<String>()
+        val model = ConnectionProgress("wireless", true, clock = { now },
+            onStageChanged = { step, outcome, elapsed -> stages.add("$step/$outcome/$elapsed") })
+        var observations = 0
+        model.observeTelemetry { observations++ }
+        now = 125
+        model.step(ConnectionStep.NETWORK)
+        model.task(ConnectionTask.WIRELESS_LINK, ConnectionTaskState.RUNNING, "private details")
+        now = 180
+        model.stop(ConnectionOutcome.FAILED)
+        assertEquals(listOf("PREPARATION/CONNECTING/0", "NETWORK/CONNECTING/25", "NETWORK/FAILED/80"), stages)
+        assertEquals(4, observations)
+    }
+
     @Test fun usbCanCompleteWhileVpnIsStillPendingAndFailureDoesNotCompleteOtherTasks() {
         var now = 100L
         val model = ConnectionProgress("vpn", false, clock = { now }, channel = ConnectionChannel.VPN)

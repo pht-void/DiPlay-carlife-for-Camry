@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="carlife_usb_retry">重试 USB</string>
+    <string name="carlife_usb_switch">切换到 USB</string>
+    <string name="carlife_usb_question">使用 USB 接入的手机会断开当前无线 CarLife 投屏。现在切换吗？</string>
+    <string name="carlife_usb_remember">这是同一部手机，记住并在下次自动切换</string>
+</resources>

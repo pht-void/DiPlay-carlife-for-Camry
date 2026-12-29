@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
-import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.Os
@@ -102,7 +101,7 @@ object PioneerVpnPermissionGrant {
         check(PioneerUsbPolicy.matchesDevice()) { "Verified Pioneer device required" }
         check(current()) { "VPN authorization cancelled" }
         PioneerConnectionTasks.update("permission-request", "RUNNING", "waiting-root")
-        PioneerRootSession.ready(app, current)
+        val owner = PioneerRootSession.ready(app, current)
         PioneerConnectionTasks.update("permission-request", "RUNNING")
         val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
         val root = File(app.filesDir, "vpn-permission").apply { mkdirs() }
@@ -119,8 +118,7 @@ object PioneerVpnPermissionGrant {
         val taskBudgetMs = 15000L
         val request = JSONObject().put("token", token).put("action", action).put("camryAdaptation", CamryAdaptation.requestMode()).put("package", app.packageName)
             .put("uid", app.applicationInfo.uid).put("apk", app.applicationInfo.sourceDir)
-            .put("boot", boot).put("appPid", Process.myPid())
-            .put("appStart", File("/proc/self/stat").readText().substringAfterLast(") ").split(' ')[19])
+            .put("boot", boot).put("appPid", owner.getInt("appPid")).put("appStart", owner.getString("appStart"))
             .put("requestedAtMs", started).put("deadline", started + taskBudgetMs)
         val report = JSONObject().put("action", action).put("token", token).put("startedAt", System.currentTimeMillis())
         try {

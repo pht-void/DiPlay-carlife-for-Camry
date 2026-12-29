@@ -5,7 +5,10 @@ check(listOf("diplay.hudShadow", "diplay.hudObserver").none { providers.gradlePr
 }
 
 android {
-    buildFeatures { buildConfig = true }
+    buildFeatures {
+        buildConfig = true
+        aidl = true
+    }
     namespace = "com.shilapi.xcertplay.pioneer"
     compileSdk = 37
     buildTypes {
@@ -65,6 +68,7 @@ androidComponents.onVariants { variant ->
 }
 
 val checkRootServiceArchitecture by tasks.registering(Exec::class) {
+    inputs.files(file("src/main/AndroidManifest.xml"), rootProject.file("mobile/src/main/AndroidManifest.xml"))
     inputs.files(fileTree("src/main/java"), rootProject.fileTree("shared/src/main/java/com/shilapi/xcertplay/vehicle/adapters/pioneer/wireless"))
     inputs.file(rootProject.file("scripts/check_root_service_architecture.py"))
     commandLine("python3", rootProject.file("scripts/check_root_service_architecture.py").absolutePath)

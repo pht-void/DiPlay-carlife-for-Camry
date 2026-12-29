@@ -15,7 +15,7 @@ internal enum class ProjectionMode {
         private fun prefs(context: Context) = context.getSharedPreferences("projection_mode", Context.MODE_PRIVATE)
 
         fun read(context: Context): ProjectionMode {
-            if (CarLifeProcess.remote) return restore(CarLifeProcess.state(context, "protocol").getString("value"))
+            if (CarPlayProcess.remote) return CarPlayProcess.protocol(context) ?: CHOOSE
             if (!CarLifeLauncher.isAvailable(context)) return CARPLAY
             return restore(prefs(context).getString("protocol", null))
         }
@@ -27,10 +27,6 @@ internal enum class ProjectionMode {
         }
 
         fun wireless(context: Context): LifeWireless {
-            if (CarLifeProcess.remote) {
-                val value = CarLifeProcess.state(context, "wireless").getString("value")
-                return LifeWireless.entries.firstOrNull { it.name == value } ?: LifeWireless.DIRECT
-            }
             val saved = prefs(context).getString("wireless", null)
             LifeWireless.entries.firstOrNull { it.name == saved }?.let { return it }
             val migrated = lastWireless(context) ?: LifeWireless.DIRECT
@@ -39,16 +35,11 @@ internal enum class ProjectionMode {
         }
 
         fun lastWireless(context: Context): LifeWireless? {
-            val saved = if (CarLifeProcess.remote) CarLifeProcess.state(context, "last_wireless").getString("value")
-                else prefs(context).getString("last_wireless", null)
+            val saved = prefs(context).getString("last_wireless", null)
             return LifeWireless.entries.firstOrNull { it.name == saved }
         }
 
         fun remember(context: Context, transport: CarLifeTransport) {
-            if (CarLifeProcess.remote) {
-                CarLifeProcess.state(context, "remember", transport.name)
-                return
-            }
             val mode = when (transport) {
                 CarLifeTransport.WIFI_DIRECT -> LifeWireless.DIRECT
                 CarLifeTransport.WIFI_HOTSPOT -> LifeWireless.HOTSPOT
@@ -58,10 +49,6 @@ internal enum class ProjectionMode {
         }
 
         fun saveWireless(context: Context, mode: LifeWireless) {
-            if (CarLifeProcess.remote) {
-                CarLifeProcess.state(context, "saveWireless", mode.name)
-                return
-            }
             prefs(context).edit().putString("wireless", mode.name).apply()
         }
     }

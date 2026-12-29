@@ -1,11 +1,7 @@
 package com.shilapi.xcertplay
 
 import android.app.Activity
-import android.app.PendingIntent
 import androidx.annotation.Keep
-import com.shilapi.xcertplay.pioneer.PioneerUsbPermissionProbe
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -15,12 +11,10 @@ import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Bundle
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.IntentCompat
 import com.shilapi.xcertplay.pioneer.PioneerUsbLaunchPolicy
 import com.shilapi.xcertplay.pioneer.PioneerUsbPermissionHelper
-import java.lang.ref.WeakReference
 import java.util.Locale
 
 @Keep
@@ -37,96 +31,9 @@ class CarLifeUsbAttachActivity : Activity() {
                 !CarLifeUsbMatcher.hasSystemHandler(device.vendorId, device.productId) ||
                 !manager.hasPermission(device) || !CarLifeLauncher.isAvailable(this) ||
                 CarLifeUsbMatcher.classify(device) != CarLifeUsbMatcher.Result.CARLIFE) return
-            Log.i("CarLifeUsbRouter", "System USB grant ${device.deviceName}")
-            val waiting = pendingScanner
-            if (waiting?.first == device.deviceName) {
-                pendingScanner = null
-                waiting.second.get()?.onReceive(applicationContext,
-                    Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
-            }
             CarLifeUsbRouter.openAndroid(applicationContext, device)
         } finally {
             finish()
-        }
-    }
-
-    companion object {
-        private var pendingScanner: Pair<String, WeakReference<BroadcastReceiver>>? = null
-        private val worker = Executors.newSingleThreadExecutor()
-        @Volatile private var accessoryRequest: Pair<String, AtomicBoolean>? = null
-        private val requests = UsbRequestGate()
-
-        internal fun waitingForPermission(): Boolean = requests.waiting(SystemClock.elapsedRealtime())
-
-        @JvmStatic
-        fun livePhone(manager: UsbManager, device: UsbDevice): UsbDevice? =
-            manager.deviceList[device.deviceName]?.takeIf {
-                it.deviceId == device.deviceId && it.vendorId == device.vendorId &&
-                    it.productId == device.productId && CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.CARLIFE
-            }
-
-        @JvmStatic
-        fun acceptResult(manager: UsbManager, intent: Intent): Boolean {
-            val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return false
-            val current = livePhone(manager, device)
-            return requests.finish(device.deviceName) && current != null && CarLifeSession.usbTicket() != null &&
-                (!intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) || manager.hasPermission(current))
-        }
-
-        internal fun scannerOwns(device: UsbDevice): Boolean {
-            val request = accessoryRequest ?: return false
-            return CarLifeUsbMatcher.scannerOwnsAccessory(device.vendorId, device.productId,
-                device.deviceName == request.first, request.second.get())
-        }
-
-        @JvmStatic
-        fun requestUsb(context: Context, device: UsbDevice, callback: PendingIntent, stopped: AtomicBoolean) {
-            val manager = context.getSystemService(UsbManager::class.java) ?: return
-            val ticket = CarLifeSession.usbTicket() ?: return
-            if (stopped.get() || livePhone(manager, device) == null) return
-            if (!requests.begin(device.deviceName, stopped, SystemClock.elapsedRealtime())) return
-            fun request(current: UsbDevice) {
-                runCatching { manager.requestPermission(current, callback) }.onFailure {
-                    requests.finish(device.deviceName)
-                    Log.w("CarLifeUsbRouter", "USB permission request failed", it)
-                }
-            }
-            if (CarLifeUsbMatcher.isAccessory(device.vendorId, device.productId)) {
-                accessoryRequest = device.deviceName to stopped
-                Log.i("CarLifeUsbRouter", "Scanner requesting accessory permission "+device.deviceName)
-            }
-            if (!PioneerUsbLaunchPolicy.carLifeBroadcastMode(context) ||
-                !PioneerUsbPermissionHelper.isCarLifePhone(device)) {
-                request(device)
-                return
-            }
-            fun active() = !stopped.get() && CarLifeSession.usbTicket() == ticket &&
-                !PioneerUsbPermissionProbe.holdsRequests(context)
-            worker.execute {
-                if (!active() || livePhone(manager, device) == null) {
-                    requests.finish(device.deviceName)
-                    return@execute
-                }
-                if (!manager.hasPermission(device)) {
-                    runCatching { PioneerUsbPermissionProbe.grantForCarLife(context, device, ::active) }
-                        .onFailure { Log.w("CarLifeUsbRouter", "USB grant: " + it.javaClass.simpleName) }
-                }
-                val current = livePhone(manager, device)
-                if (!active() || current == null) {
-                    requests.finish(device.deviceName)
-                    return@execute
-                }
-                Log.i("CarLifeUsbRouter", "Pioneer USB permission=" + manager.hasPermission(current))
-                request(current)
-            }
-        }
-
-        @JvmStatic
-        fun waitForSystemGrant(scanner: BroadcastReceiver, device: UsbDevice, context: Context): Boolean {
-            if (PioneerUsbLaunchPolicy.carLifeBroadcastMode(context)) return false
-            if (!CarLifeUsbMatcher.hasSystemHandler(device.vendorId, device.productId)) return false
-            pendingScanner = device.deviceName to WeakReference(scanner)
-            return true
         }
     }
 }
@@ -138,17 +45,14 @@ class CarLifeUsbRouter : BroadcastReceiver() {
             val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
             val app = context.applicationContext
             val mode = ProjectionMode.read(app)
-            val ticket = CarLifeSession.usbTicket()
-            val detached = CarLifeUsbMatcher.classify(device)
-            Handler(Looper.getMainLooper()).postDelayed({
-                if (mode != ProjectionMode.read(app)) return@postDelayed
-                if (mode == ProjectionMode.CARLIFE && detached == CarLifeUsbMatcher.Result.CARLIFE &&
-                    ticket != null && ticket == CarLifeSession.usbTicket() && carLifeUsbAttached(app) == false) {
-                    lastNode = null
-                    CarLifeLauncher.recoverRemovedUsb()
-                } else if (mode == ProjectionMode.CARPLAY && detached == CarLifeUsbMatcher.Result.APPLE &&
-                    !appleAttached(app)) CarLifeProcess.appleDisconnected(app)
-            }, 1800L)
+            if (mode == ProjectionMode.CARLIFE) {
+                CarLifeUsbHandoff.detach(device)
+            } else if (mode == ProjectionMode.CARPLAY &&
+                CarLifeUsbMatcher.classify(device) == CarLifeUsbMatcher.Result.APPLE) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (ProjectionMode.read(app) == mode && !appleAttached(app)) CarPlayBackgroundSession.usbRemoved()
+                }, 1800L)
+            }
             return
         }
         if (ProjectionMode.read(context) != ProjectionMode.CARLIFE) return
@@ -198,14 +102,11 @@ class CarLifeUsbRouter : BroadcastReceiver() {
                 else -> pending.finish()
             }
         }
-        Handler(Looper.getMainLooper()).postDelayed(::check, 600)
+        check()
     }
 
     internal companion object {
         private const val TAG = "CarLifeUsbRouter"
-        private var lastLaunch = -5000L
-        private var lastNode: String? = null
-
         private fun phones(context: Context) = runCatching {
             context.getSystemService(UsbManager::class.java)?.deviceList?.values?.toList()
         }.getOrNull()
@@ -214,68 +115,28 @@ class CarLifeUsbRouter : BroadcastReceiver() {
             CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.APPLE
         } == true
 
-        fun carLifeUsbAttached(context: Context) = phones(context)?.any {
-            CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.CARLIFE
-        }
+        fun canRetry(context: Context): Boolean =
+            ProjectionMode.read(context) == ProjectionMode.CARLIFE && CarLifeUsbHandoff.paused() &&
+                phones(context)?.any { CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.CARLIFE } == true
 
-        fun startupRoute(context: Context): CarLifeUsbMatcher.Result {
+        fun retry(context: Context): Boolean =
+            startupRoute(context, manual = true) == CarLifeUsbMatcher.Result.CARLIFE
+
+        fun startupRoute(context: Context, manual: Boolean = false): CarLifeUsbMatcher.Result {
             val mode = ProjectionMode.read(context)
-            val devices = runCatching { context.getSystemService(UsbManager::class.java)?.deviceList }
-                .getOrNull().orEmpty().values.sortedBy { it.deviceName }
+            val devices = phones(context).orEmpty().sortedBy { it.deviceName }
             for (device in devices) {
                 val deviceType = CarLifeUsbMatcher.classify(device)
                 if (!mode.accepts(deviceType)) continue
-                if (mode == ProjectionMode.CARLIFE) openAndroid(context, device)
+                if (mode == ProjectionMode.CARLIFE && !openAndroid(context, device, manual)) continue
                 return deviceType
             }
             return CarLifeUsbMatcher.Result.IGNORE
         }
 
-        fun openAndroid(context: Context, device: UsbDevice) {
-            if (ProjectionMode.read(context) != ProjectionMode.CARLIFE) return
-            CarLifeBle.stop()
-            if (CarLifeUsbAttachActivity.scannerOwns(device)) {
-                Log.i(TAG, "Scanner owns accessory, skipping duplicate launch "+device.deviceName)
-                return
-            }
-            if (CarPlayBackgroundSession.hasProjection() || !Disclaimer.acceptedForCurrentVersion(context)) return
-            val now = SystemClock.elapsedRealtime()
-            if (lastNode == device.deviceName && now - lastLaunch < 5000 &&
-                CarLifeSession.currentTransport() == CarLifeTransport.USB) return
-            lastNode = device.deviceName
-            lastLaunch = now
-            val identity = "${device.vendorId.toString(16)}:${device.productId.toString(16)}"
-            Log.i(TAG, "USB CarLife $identity")
-            CarLifeExternalBridge.publishConnection(
-                CarLifeConnectionEvent(
-                    transport = CarLifeTransport.USB,
-                    phase = CarLifeConnectionPhase.DETECTED,
-                    peerName = device.productName ?: device.deviceName,
-                    detail = identity,
-                ),
-            )
-            CarLifeLauncher.open(context, usb = true)
-        }
+        fun openAndroid(context: Context, device: UsbDevice, manual: Boolean = false): Boolean =
+            CarLifeUsbHandoff.attach(context, device, manual)
     }
-}
-
-internal class UsbRequestGate {
-    private data class Request(val stopped: AtomicBoolean, val started: Long)
-    private val pending = mutableMapOf<String, Request>()
-
-    @Synchronized fun waiting(now: Long): Boolean {
-        pending.entries.removeAll { it.value.stopped.get() || now - it.value.started >= 30_000L }
-        return pending.isNotEmpty()
-    }
-
-    @Synchronized fun begin(node: String, stopped: AtomicBoolean, now: Long): Boolean {
-        waiting(now)
-        if (stopped.get() || node in pending) return false
-        pending[node] = Request(stopped, now)
-        return true
-    }
-
-    @Synchronized fun finish(node: String): Boolean = pending.remove(node)?.stopped?.get() == false
 }
 
 internal object CarLifeUsbMatcher {
@@ -283,9 +144,6 @@ internal object CarLifeUsbMatcher {
 
     fun isAccessory(vendor: Int, product: Int): Boolean = vendor == 0x18d1 &&
         (product in 0x2d00..0x2d01 || product in 0x2d04..0x2d05)
-
-    fun scannerOwnsAccessory(vendor: Int, product: Int, sameNode: Boolean, stopped: Boolean): Boolean =
-        sameNode && !stopped && isAccessory(vendor, product)
 
     fun hasSystemHandler(vendor: Int, product: Int): Boolean =
         PioneerUsbPermissionHelper.hasCarLifeFilter(vendor, product) &&
@@ -335,8 +193,20 @@ internal object CarLifeUsbMatcher {
                     else hasOut = true
                 }
             }
+            if (accessory) {
+                // The packaged SDK opens interface 0 and uses endpoint 0 for reads, 1 for writes.
+                if (index == 0 && usbInterface.interfaceClass == 255 &&
+                    usbInterface.interfaceSubclass == 255 && hasIn && hasOut) {
+                    val input = usbInterface.getEndpoint(0)
+                    val output = usbInterface.getEndpoint(1)
+                    bulk = input.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                        input.direction == UsbConstants.USB_DIR_IN &&
+                        output.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                        output.direction == UsbConstants.USB_DIR_OUT
+                }
+                continue
+            }
             bulk = bulk || (hasIn && hasOut && (usbInterface.interfaceClass == 6 ||
-                (accessory && usbInterface.interfaceClass == 255 && usbInterface.interfaceSubclass == 255) ||
                 usbInterface.name?.contains("MTP", ignoreCase = true) == true))
             adb = adb || (usbInterface.interfaceClass == 255 &&
                 usbInterface.interfaceSubclass == 66 && usbInterface.interfaceProtocol == 1 &&

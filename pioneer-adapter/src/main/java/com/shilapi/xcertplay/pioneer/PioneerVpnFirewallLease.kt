@@ -1,7 +1,6 @@
 package com.shilapi.xcertplay.pioneer
 
 import android.content.Context
-import android.os.Process
 import android.os.SystemClock
 import android.system.Os
 import org.json.JSONObject
@@ -40,7 +39,7 @@ class PioneerVpnFirewallLease private constructor() : Closeable {
                 return lease
             }
             PioneerConnectionTasks.update("rules-check", "RUNNING", "waiting-root")
-            PioneerRootSession.ready(app, current)
+            val rootOwner = PioneerRootSession.ready(app, current)
             PioneerConnectionTasks.update("rules-check", "RUNNING")
             val root = File(app.filesDir, "vpn-firewall").apply { mkdirs(); Os.chmod(path, 0x1c0) }
             File(root, "owner.lock").apply { if (!exists()) createNewFile(); Os.chmod(path, 0x180) }
@@ -51,8 +50,8 @@ class PioneerVpnFirewallLease private constructor() : Closeable {
             val started = SystemClock.elapsedRealtime()
             val request = JSONObject().put("token", token).put("stableToken", stable).put("persistent", true)
                 .put("camryAdaptation", CamryAdaptation.requestMode()).put("package", app.packageName).put("uid", app.applicationInfo.uid).put("apk", app.applicationInfo.sourceDir)
-                .put("boot", File("/proc/sys/kernel/random/boot_id").readText().trim()).put("appPid", Process.myPid())
-                .put("appStart", File("/proc/self/stat").readText().substringAfterLast(") ").split(' ')[19])
+                .put("boot", File("/proc/sys/kernel/random/boot_id").readText().trim())
+                .put("appPid", rootOwner.getInt("appPid")).put("appStart", rootOwner.getString("appStart"))
                 .put("interface", owner.name).put("index", owner.index)
                 .put("address", Inet6Address.getByAddress(null, address.address, 0).hostAddress)
                 .put("requestedAtMs", started).put("deadline", started + 15000)

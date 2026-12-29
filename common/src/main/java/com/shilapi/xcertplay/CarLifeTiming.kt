@@ -13,6 +13,7 @@ internal object CarLifeTiming {
     private var recentUntil = 0L
 
     fun detected(address: String) {
+        ProjectionDiagnostics.record("CarLife", "stage=bluetooth_detected")
         recentPhone = address
         recentUntil = SystemClock.elapsedRealtime() + 90_000L
     }
@@ -49,13 +50,20 @@ internal object CarLifeTiming {
 
     fun mark(stage: String) {
         val active = route ?: return
-        Log.i("CarLifeTiming", "route=$active stage=$stage elapsedMs=" + (SystemClock.elapsedRealtime() - started))
+        val event = "route=$active stage=$stage elapsedMs=" + (SystemClock.elapsedRealtime() - started)
+        ProjectionDiagnostics.record("CarLife", event)
+        Log.i("CarLifeTiming", event)
     }
 
     fun finish(context: Context, transport: CarLifeTransport) {
         val duration = SystemClock.elapsedRealtime() - started
         val matched = transport == route
-        if (matched) mark("established") else Log.i("CarLifeTiming", "SDK selected $transport")
+        if (matched) {
+            mark("established")
+        } else {
+            ProjectionDiagnostics.record("CarLife", "route=$transport stage=established source=sdk")
+            Log.i("CarLifeTiming", "SDK selected $transport")
+        }
         route = null
         if (transport == CarLifeTransport.USB) return
         val direct = transport == CarLifeTransport.WIFI_DIRECT

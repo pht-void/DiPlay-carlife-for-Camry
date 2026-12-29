@@ -8,13 +8,21 @@ object CamryAdaptation {
     enum class Mode { AUTO, ON, OFF }
     private var appContext: Context? = null
     @Volatile private var applied = Mode.AUTO
+    @Volatile private var remoteSessionActive = false
+
+    fun remoteSessionChanged(active: Boolean) {
+        if (remoteSessionActive == active) return
+        remoteSessionActive = active
+        if (!active) sessionEnded()
+    }
+
     fun mode(context: Context): Mode = runCatching {
         Mode.valueOf(context.getSharedPreferences("pioneer-adapter", Context.MODE_PRIVATE)
             .getString("camry_adaptation", "AUTO") ?: "AUTO")
     }.getOrDefault(Mode.AUTO)
     fun initialize(context: Context) {
         appContext = context.applicationContext
-        if (PioneerWiredSession.active) return
+        if (PioneerWiredSession.active || remoteSessionActive) return
         val previous = applied
         applied = mode(context)
         if (applied != previous) ShortcutBarPolicy.adaptationChanged(context.applicationContext)

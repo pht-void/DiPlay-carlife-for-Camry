@@ -22,13 +22,17 @@ object PioneerRootSession {
     private val cancellations = java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue<Runnable>(32), { task -> Thread(task, "root-ipc-cancel").apply { isDaemon = true } })
 
-    fun start(context: Context) = synchronized(lock) {
-        if (!PioneerUsbPolicy.matchesDevice()) return@synchronized
+    fun start(context: Context) {
+        if (!PioneerUsbPolicy.matchesDevice()) return
+        val app = context.applicationContext
+        if (PioneerRootOwner.isOwner(app)) startOwner(app) else PioneerRootOwner.warm(app)
+    }
+
+    private fun startOwner(app: Context) = synchronized(lock) {
         if (liveCached() != null) return@synchronized
         val prior = descriptor?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
         if (prior != null && bootstrapPending(prior, SystemClock.elapsedRealtime()) && launchError == null) return@synchronized
-        if (prior != null && validReady(prior)) { markReady(context.applicationContext, prior); return@synchronized }
-        val app = context.applicationContext
+        if (prior != null && validReady(prior)) { markReady(app, prior); return@synchronized }
         findReady(app)?.let { markReady(app, it); return@synchronized }
         val root = File(app.filesDir, "root-init").apply { mkdirs(); Os.chmod(path, 0x1c0) }
         val token = UUID.randomUUID().toString()
@@ -124,6 +128,9 @@ object PioneerRootSession {
     }.getOrDefault(false)
 
     fun ready(context: Context, current: () -> Boolean): JSONObject {
+        if (!PioneerRootOwner.isOwner(context)) {
+            return PioneerRootOwner.ready(context.applicationContext, current)
+        }
         liveCached()?.let { check(current()) { "ROOT_IPC_CANCELLED" }; return it }
         start(context)
         val deadline = SystemClock.elapsedRealtime() + 60_000
@@ -154,6 +161,9 @@ object PioneerRootSession {
                 current: () -> Boolean = { true }): JSONObject {
         require(timeoutMs in 1..180_000)
         check(current()) { "ROOT_IPC_CANCELLED" }
+        if (!PioneerRootOwner.isOwner(context)) {
+            return PioneerRootOwner.request(context.applicationContext, operation, payload, timeoutMs, current)
+        }
         val status = ready(context.applicationContext, current)
         return exchange(status, operation, payload, timeoutMs, current)
     }

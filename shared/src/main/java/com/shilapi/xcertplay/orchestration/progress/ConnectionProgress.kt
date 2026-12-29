@@ -41,6 +41,7 @@ class ConnectionProgress(
     private val clock: () -> Long = ::monotonicMillis,
     private val onCompleted: (ConnectionTiming) -> Unit = {},
     val channel: ConnectionChannel = if (wireless) ConnectionChannel.WIRELESS else ConnectionChannel.FRAMEWORK,
+    private val onStageChanged: ((ConnectionStep, ConnectionOutcome, Long) -> Unit)? = null,
 ) {
     @Volatile private var telemetryObserver: ((ConnectionProgressSnapshot) -> Unit)? = null
     private var renderedReady = false
@@ -58,7 +59,10 @@ class ConnectionProgress(
         telemetryObserver = observer
         changed()
     }
-    private fun changed() { runCatching { telemetryObserver?.invoke(snapshot()) } }
+    private fun changed() {
+        reportStage()
+        runCatching { telemetryObserver?.invoke(snapshot()) }
+    }
     @Synchronized fun recordFailure(value: ConnectionFailure) {
         if (outcome != ConnectionOutcome.CONNECTING) return
         if (failure == null) failure = value
@@ -95,6 +99,22 @@ class ConnectionProgress(
     private var userWaitMillis = 0L
     @Volatile var hasRendered: Boolean = false
         private set
+
+    private var reportedStep: ConnectionStep? = null
+    private var reportedOutcome: ConnectionOutcome? = null
+
+    init {
+        reportStage()
+    }
+
+    /** Local timing only. Never pass task details or populated telemetry snapshots to this callback. */
+    private fun reportStage() {
+        val notify = onStageChanged ?: return
+        if (reportedStep == current && reportedOutcome == outcome) return
+        reportedStep = current
+        reportedOutcome = outcome
+        runCatching { notify(current, outcome, ((ended ?: clock()) - started).coerceAtLeast(0)) }
+    }
 
     @Synchronized fun task(task: ConnectionTask, state: ConnectionTaskState, detail: String = "", at: Long = clock(), startedAt: Long = at) {
         if (outcome != ConnectionOutcome.CONNECTING && at > (ended ?: Long.MIN_VALUE)) return

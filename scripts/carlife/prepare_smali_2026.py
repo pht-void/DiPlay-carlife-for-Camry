@@ -106,27 +106,6 @@ def inject_main_activity_theme(text: str) -> str:
     return text.replace(needle, replacement, 1)
 
 
-def fix_usb_permission(root: Path) -> None:
-    scanner = root / "com/baidu/carlife/sdk/receiver/transport/aoa/UsbAccessoryScanner.smali"
-    text = scanner.read_text(encoding="utf-8")
-    start = text.index(".method private final requestPendingPermission()V")
-    end = text.index(".end method", start)
-    method = text[start:end]
-    original = "invoke-static {v1, v3, v2, v3}, Landroid/app/PendingIntent;->getBroadcast"
-    if method.count(original) != 1 or ".registers 5" not in method:
-        raise ValueError("Unexpected CarLife USB permission method")
-    method = method.replace(".registers 5", ".registers 6")
-    mutable_flag = 0x02000000
-    method = method.replace(original, f"""invoke-virtual {{v1}}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
-    move-result-object v4
-    invoke-virtual {{v2, v4}}, Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;
-    invoke-virtual {{v0}}, Landroid/hardware/usb/UsbDevice;->getDeviceId()I
-    move-result v3
-    const v4, {mutable_flag:#x}
-    invoke-static {{v1, v3, v2, v4}}, Landroid/app/PendingIntent;->getBroadcast""")
-    scanner.write_text(text[:start] + method + text[end:], encoding="utf-8")
-
-
 def fix_usb_session(root: Path) -> None:
     def replace_once(text: str, marker: str, replacement: str) -> str:
         if text.count(marker) != 1:
@@ -144,79 +123,71 @@ def fix_usb_session(root: Path) -> None:
     directory = root / "com/baidu/carlife/sdk/receiver/transport/aoa"
     scanner = directory / "UsbAccessoryScanner.smali"
     text = scanner.read_text(encoding="utf-8")
-    marker = "    if-nez v2, :cond_5a"
-    guard = """
-    iget-object v2, p0, Lcom/baidu/carlife/sdk/receiver/transport/aoa/UsbAccessoryScanner;->usbManager:Landroid/hardware/usb/UsbManager;
-    invoke-static {v2, p1}, Lcom/shilapi/xcertplay/CarLifeUsbAttachActivity;->livePhone(Landroid/hardware/usb/UsbManager;Landroid/hardware/usb/UsbDevice;)Landroid/hardware/usb/UsbDevice;
-    move-result-object p1
-    check-cast p1, Landroid/hardware/usb/UsbDevice;
-    if-eqz p1, :usb_refresh
-    invoke-virtual {v2, p1}, Landroid/hardware/usb/UsbManager;->hasPermission(Landroid/hardware/usb/UsbDevice;)Z
-    move-result v5
-    if-nez v5, :usb_ready
-    :usb_refresh
-    iget-object v2, p0, Lcom/baidu/carlife/sdk/receiver/transport/aoa/UsbAccessoryScanner;->context:Lcom/baidu/carlife/sdk/CarLifeContext;
-    invoke-interface {v2}, Lcom/baidu/carlife/sdk/CarLifeContext;->main()Landroid/os/Handler;
-    move-result-object v2
-    invoke-virtual {v2, p0}, Landroid/os/Handler;->removeCallbacks(Ljava/lang/Runnable;)V
-    const-wide/16 v4, 0x15e
-    invoke-virtual {v2, p0, v4, v5}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
-    return v3
-    :usb_ready
-    invoke-virtual {p1}, Landroid/hardware/usb/UsbDevice;->getDeviceName()Ljava/lang/String;
-    move-result-object v5
-    invoke-static {v1, v5}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
-"""
-    text = replace_once(text, marker, marker + guard)
-    pending = "    :cond_d9\n    new-instance v0, Ljava/lang/StringBuilder;"
+    # Enumeration, permissions and the AOA transition are owned by CarLifeUsbHandoff.
+    # The scanner can open only the selected, already granted accessory for its transport.
     owner = "Lcom/baidu/carlife/sdk/receiver/transport/aoa/UsbAccessoryScanner;"
-    bridge = "Lcom/shilapi/xcertplay/CarLifeUsbAttachActivity;"
-    context = "Landroid/content/Context;"
+    bridge = "Lcom/shilapi/xcertplay/CarLifeUsbHandoff;"
     device = "Landroid/hardware/usb/UsbDevice;"
-    callback = "Landroid/app/PendingIntent;"
     atomic = "Ljava/util/concurrent/atomic/AtomicBoolean;"
-    manager = "Landroid/hardware/usb/UsbManager;"
-    for register, temp, skip in (("p2", "v3", ":goto_103"), ("v6", "v7", ":goto_46")):
-        storage = f"    invoke-direct {{p0, {register}}}, {owner}->isUsbStorageDevice({device})Z"
-        text = replace_once(text, storage, f"""    iget-object {temp}, p0, {owner}->usbManager:{manager}
-    invoke-static {{{temp}, {register}}}, {bridge}->livePhone({manager}{device}){device}
-    move-result-object {register}
-    if-eqz {register}, {skip}
-{storage}""")
-    poll = f"    iget-object v0, p0, {owner}->pendingPermissionDevices:Ljava/util/concurrent/LinkedBlockingQueue;"
-    start = text.index(".method private final requestPendingPermission()V")
-    end = text.index(".end method", start)
-    method = replace_once(text[start:end], poll, "    :next_usb_device\n" + poll)
-    check = "    if-eqz v0, :cond_21"
-    method = replace_once(method, check, check + f"""
-    iget-object v2, p0, {owner}->usbManager:{manager}
-    invoke-static {{v2, v0}}, {bridge}->livePhone({manager}{device}){device}
+
+    def replace_body(signature: str, body: str) -> None:
+        nonlocal text
+        header = f".method {signature}\n"
+        if text.count(header) != 1:
+            raise ValueError(f"Unexpected scanner method: {signature}")
+        start = text.index(header) + len(header)
+        end = text.index(".end method", start)
+        text = text[:start] + body.strip("\n") + "\n" + text[end:]
+
+    replace_body("private final requestPendingPermission()V", "    .registers 1\n    return-void")
+    replace_body("public onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+                 "    .registers 3\n    return-void")
+    replace_body("public run()V", f"""
+    .registers 2
+    invoke-static {{p0}}, {bridge}->scannerDevice(Ljava/lang/Object;){device}
     move-result-object v0
-    if-eqz v0, :next_usb_device""")
-    text = text[:start] + method + text[end:]
-    result = '    :cond_64\n    const-string p1, "permission"'
-    text = replace_once(text, result, f'''    :cond_64
-    iget-object p1, p0, {owner}->usbManager:{manager}
-    invoke-static {{p1, p2}}, {bridge}->acceptResult({manager}Landroid/content/Intent;)Z
-    move-result p1
-    if-eqz p1, :cond_80
-    const-string p1, "permission"''')
-    text = replace_once(text, f"    invoke-virtual {{v2, v0, v1}}, Landroid/hardware/usb/UsbManager;->requestPermission({device}{callback})V",
-        f"""    iget-object v3, p0, {owner}->context:Lcom/baidu/carlife/sdk/CarLifeContext;
-    invoke-interface {{v3}}, Lcom/baidu/carlife/sdk/CarLifeContext;->getApplicationContext(){context}
-    move-result-object v3
-    iget-object v4, p0, {owner}->isStopped:{atomic}
-    invoke-static {{v3, v0, v1, v4}}, {bridge}->requestUsb({context}{device}{callback}{atomic})V""")
-    scanner_text = replace_once(text, pending, f"""    :cond_d9
+    if-eqz v0, :done
+    invoke-direct {{p0, v0}}, {owner}->openAccessory({device})Z
+    :done
+    return-void""")
+    replace_body("public final scan()V", f"""
+    .registers 2
+    invoke-virtual {{p0}}, {owner}->ready()V
     iget-object v0, p0, {owner}->context:Lcom/baidu/carlife/sdk/CarLifeContext;
-    invoke-interface {{v0}}, Lcom/baidu/carlife/sdk/CarLifeContext;->getApplicationContext(){context}
+    invoke-interface {{v0}}, Lcom/baidu/carlife/sdk/CarLifeContext;->io()Ljava/util/concurrent/ExecutorService;
     move-result-object v0
-    invoke-static {{p0, p2, v0}}, {bridge}->waitForSystemGrant(Landroid/content/BroadcastReceiver;{device}{context})Z
-    move-result v0
-    if-eqz v0, :usb_request_fallback
-    return-void
-    :usb_request_fallback
-    new-instance v0, Ljava/lang/StringBuilder;""")
+    invoke-interface {{v0, p0}}, Ljava/util/concurrent/Executor;->execute(Ljava/lang/Runnable;)V
+    return-void""")
+    replace_body("public final stop()V", f"""
+    .registers 3
+    iget-object v0, p0, {owner}->isStopped:{atomic}
+    const/4 v1, 0x1
+    invoke-virtual {{v0, v1}}, {atomic}->set(Z)V
+    return-void""")
+    # A transport may be released while openAccessory is blocking in the USB driver.
+    success = "    if-eqz p1, :cond_5a"
+    if text.count(success) != 2:
+        raise ValueError("Expected sync and async accessory open results")
+    end = 0
+    for branch in ("sync", "async"):
+        check = f"""
+    invoke-static {{p0}}, {bridge}->scannerDevice(Ljava/lang/Object;){device}
+    move-result-object v5
+    if-nez v5, :diplay_current_{branch}
+    invoke-interface {{v2}}, Lcom/baidu/carlife/sdk/internal/transport/communicator/Communicator;->terminate()V
+    return v3
+    :diplay_current_{branch}"""
+        end = text.index(success, end) + len(success)
+        text = text[:end] + check + text[end:]
+    scanner_text = text
+
+    starter = directory / "UsbAccessoryStarter.smali"
+    transfers = starter.read_text(encoding="utf-8")
+    helpers, version, rest = transfers.partition(".method private final getProtocolVersion()Z")
+    if not version or helpers.count("    const/4 v7, 0x0") != 2:
+        raise ValueError("Unexpected AOA transfer timeouts")
+    helpers = helpers.replace("    const/4 v7, 0x0", "    const/16 v7, 0x3e8")
+    starter.write_text(helpers + version + rest, encoding="utf-8")
 
     communicator = directory / "UsbAccessoryCommunicator.smali"
     text = communicator.read_text(encoding="utf-8")
@@ -246,11 +217,48 @@ def route_reconnect(root: Path) -> None:
     bridge = "Lcom/shilapi/xcertplay/CarLifeSession;"
     group = root / "com/baidu/carlife/sdk/receiver/transport/GroupedProtocolTransport.smali"
     manual = root / "b3/f0.smali"
+    receiver = group.parent.parent / "CarLifeReceiverImpl.smali"
+    selection = ".method public setConnectType(I)V\n    .registers 6\n"
+    protocol = "Lcom/baidu/carlife/sdk/internal/transport/ProtocolTransport;"
+    attached = f".method public onConnectionAttached({protocol})V\n    .registers 10\n"
+    detached = f".method public onConnectionDetached({protocol})V\n    .registers 5\n"
+    # The SDK singleton and grouped transport outlive individual protocol transports.
+    # Bind on creation, before connect(), and preserve p1 across the SDK's detach handler.
+    code = group.read_text(encoding="utf-8")
+    add = r"    invoke-interface \{v0, (v[12])\}, Ljava/util/List;->add\(Ljava/lang/Object;\)Z"
+    code, count = re.subn(add, rf"\g<0>\n    invoke-static {{\1}}, {bridge}->bindTransport(Ljava/lang/Object;)V", code)
+    if count != 3:
+        raise ValueError("Expected three CarLife transport creation sites")
+    group.write_text(code, encoding="utf-8")
     delayed = "invoke-interface {p1, v0, v1, v2}, Lcom/baidu/carlife/sdk/CarLifeContext;->postDelayed(Ljava/lang/Runnable;J)V"
     connect = ".method public final connect()V\n    .registers 3\n"
     disconnect = "invoke-interface {v0}, Lcom/baidu/carlife/sdk/receiver/CarLifeReceiver;->disconnect()V"
     for path, original, replacement in (
-        (group, delayed, "invoke-static {v0}, " + bridge + "->schedule(Ljava/lang/Runnable;)V"),
+        (receiver, selection, selection + f"""
+    invoke-static {{p1}}, {bridge}->permitSelection(I)Z
+    move-result v0
+    if-nez v0, :diplay_select
+    return-void
+    :diplay_select
+"""),
+        (group, attached, attached + f"""
+    const/4 v0, 0x0
+    invoke-static {{p1, v0}}, {bridge}->acceptsTransport(Ljava/lang/Object;Z)Z
+    move-result v0
+    if-nez v0, :diplay_attach
+    return-void
+    :diplay_attach
+"""),
+        (group, detached, detached.replace(".registers 5", ".registers 6") + f"""
+    move-object v3, p1
+    const/4 v0, 0x1
+    invoke-static {{p1, v0}}, {bridge}->acceptsTransport(Ljava/lang/Object;Z)Z
+    move-result v0
+    if-nez v0, :diplay_detach
+    return-void
+    :diplay_detach
+"""),
+        (group, delayed, "invoke-static {v0, v3}, " + bridge + "->schedule(Ljava/lang/Runnable;Ljava/lang/Object;)V"),
         (group, connect, connect + "\n    invoke-static {}, " + bridge + "->allowed()Z\n"
          "    move-result v0\n    if-nez v0, :diplay_connect\n    return-void\n    :diplay_connect\n"),
         (manual, disconnect, "invoke-static {}, " + bridge + "->manualDisconnect()V\n    " + disconnect),
@@ -684,7 +692,6 @@ def main() -> None:
                 path.write_text(updated, encoding="utf-8", errors="surrogateescape")
                 rewritten_files += 1
         isolate_services(root)
-        fix_usb_permission(root)
         fix_usb_session(root)
         route_reconnect(root)
         route_direct(root)

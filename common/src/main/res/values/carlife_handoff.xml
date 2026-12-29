@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="carlife_usb_retry">Retry USB</string>
+    <string name="carlife_usb_switch">Switch to USB</string>
+    <string name="carlife_usb_question">Switching to the phone connected by USB will end the current wireless CarLife session. Switch now?</string>
+    <string name="carlife_usb_remember">This is the same phone. Remember it and switch automatically next time.</string>
+</resources>

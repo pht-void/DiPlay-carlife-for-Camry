@@ -2,11 +2,24 @@
 """Enforce the single Camry Java root owner and common app-to-root transport."""
 from pathlib import Path
 import re
+from xml.etree import ElementTree
 
 root = Path(__file__).resolve().parents[1]
 pioneer = root / 'pioneer-adapter/src/main/java'
 wireless = root / 'shared/src/main/java/com/shilapi/xcertplay/vehicle/adapters/pioneer/wireless'
 errors = []
+android = '{http://schemas.android.com/apk/res/android}'
+owner = '.PioneerRootOwnerService'
+for module in ('pioneer-adapter', 'mobile'):
+    manifest = root / module / 'src/main/AndroidManifest.xml'
+    application = ElementTree.parse(manifest).find('application')
+    owners = [service for service in application.findall('service')
+              if service.get(android + 'name') in (owner, 'com.shilapi.xcertplay.pioneer' + owner)]
+    if module == 'pioneer-adapter' and len(owners) != 1:
+        errors.append('Expected one PioneerRootOwnerService declaration in pioneer-adapter')
+    for service in owners:
+        if service.get(android + 'exported') != 'false' or android + 'process' in service.attrib:
+            errors.append(f'{module}: PioneerRootOwnerService must be private and run in the default process')
 for base in (pioneer, wireless):
     for path in base.rglob('*'):
         if path.suffix not in ('.java', '.kt'):

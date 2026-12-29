@@ -16,6 +16,8 @@ internal object ProcessExitDiagnostics {
         val importance: Int,
         val pssKiB: Long,
         val rssKiB: Long,
+        val process: String = "unknown",
+        val pid: Int = 0,
     )
 
     fun report(context: Context): String {
@@ -24,7 +26,12 @@ internal object ProcessExitDiagnostics {
             val manager = context.getSystemService(ActivityManager::class.java)
                 ?: throw IllegalStateException()
             manager.getHistoricalProcessExitReasons(context.packageName, 0, MAX_RECORDS).take(MAX_RECORDS).map {
-                Record(it.timestamp, it.reason, it.status, it.importance, it.pss, it.rss)
+                val role = when (it.processName) {
+                    context.packageName -> "main"
+                    "${context.packageName}:carplay" -> "carplay"
+                    else -> "other"
+                }
+                Record(it.timestamp, it.reason, it.status, it.importance, it.pss, it.rss, role, it.pid)
             }
         }
     }
@@ -47,7 +54,8 @@ internal object ProcessExitDiagnostics {
                 } else "unknown"
                 append("\nProcess exit index=$index ageMs=$age reason=${reason(record.reason)} " +
                     "reasonCode=${record.reason} status=${record.status} importance=${record.importance} " +
-                    "pssKiB=${record.pssKiB.coerceAtLeast(0)} rssKiB=${record.rssKiB.coerceAtLeast(0)}")
+                    "pssKiB=${record.pssKiB.coerceAtLeast(0)} rssKiB=${record.rssKiB.coerceAtLeast(0)} " +
+                    "process=${record.process} pid=${record.pid} atEpochMs=${record.timestampMillis}")
             }
         }
     }

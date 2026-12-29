@@ -33,24 +33,43 @@ internal object CrashRecord {
     @Synchronized fun ensureOutermost(context: Context) {
         val current = Thread.getDefaultUncaughtExceptionHandler()
         if (current === installedHandler) return
-        val file = File(context.applicationContext.filesDir, FILE)
+        val directory = context.applicationContext.noBackupFilesDir
+        val latest = File(context.applicationContext.filesDir, FILE)
         installedHandler = Thread.UncaughtExceptionHandler { thread, error ->
             // Recording must never replace the crash itself.
             runCatching {
-                file.parentFile?.mkdirs()
-                file.writeText(format(thread.name, error, System.currentTimeMillis()))
+                val role = ProjectionDiagnostics.role
+                val file = File(directory, "projection-$role.crash")
+                val kind = if (thread === android.os.Looper.getMainLooper().thread) "main" else "worker"
+                val crash = projectionCrash(kind, error, System.currentTimeMillis())
+                file.writeText(crash)
+                // The feedback bundle and Pioneer service also read the legacy latest-crash path.
+                latest.parentFile?.mkdirs()
+                val pending = File(latest.parentFile, "last-crash-$role.tmp")
+                pending.writeText("process=$role\n$crash")
+                pending.renameTo(latest)
             }
             current?.uncaughtException(thread, error)
         }
         Thread.setDefaultUncaughtExceptionHandler(installedHandler)
     }
 
-    internal fun format(threadName: String, error: Throwable, atMillis: Long): String = buildString {
+    // Thread names and exception messages can contain peer names or protocol data.
+    internal fun projectionCrash(threadKind: String, error: Throwable, atMillis: Long): String =
+        format(threadKind, error, atMillis, includeMessages = false)
+            .lineSequence().mapNotNull(ProjectionEventLog::redact).joinToString("\n")
+
+    internal fun format(
+        threadName: String,
+        error: Throwable,
+        atMillis: Long,
+        includeMessages: Boolean = true,
+    ): String = buildString {
         appendLine("crash atEpochMs=$atMillis thread=${threadName.take(40)}")
         val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
         var current: Throwable? = error
         while (current != null && seen.size < MAX_CAUSES && seen.add(current)) {
-            val message = current.message?.lineSequence()?.firstOrNull()?.take(MAX_MESSAGE)
+            val message = if (includeMessages) current.message?.lineSequence()?.firstOrNull()?.take(MAX_MESSAGE) else null
             appendLine((if (seen.size == 1) "" else "caused by ") + current.javaClass.name + (message?.let { ": $it" } ?: ""))
             val frames = current.stackTrace
             frames.take(MAX_FRAMES).forEach { appendLine("  at $it") }
@@ -69,6 +88,17 @@ internal object CrashRecord {
 
     private fun ownFrame(frame: StackTraceElement): Boolean =
         frame.className.startsWith("com.shilapi.") || frame.className.startsWith("com.shihab.")
+
+    fun projectionReport(context: Context): String = buildString {
+        for (role in listOf("main", "carplay")) {
+            val file = File(context.noBackupFilesDir, "projection-$role.crash")
+            if (!file.isFile) continue
+            appendLine("process=$role")
+            runCatching {
+                file.useLines { lines -> lines.mapNotNull(ProjectionEventLog::redact).forEach { appendLine(it) } }
+            }.onFailure { appendLine("Crash record unreadable: ${it.javaClass.simpleName}") }
+        }
+    }.trimEnd()
 
     fun report(context: Context): String {
         val file = File(context.filesDir, FILE)

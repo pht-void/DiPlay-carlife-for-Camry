@@ -3,7 +3,6 @@ package com.shilapi.xcertplay
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
-import java.util.concurrent.atomic.AtomicBoolean
 import com.shilapi.xcertplay.CarLifeUsbMatcher.Result
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -11,52 +10,17 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 
 class CarLifeUsbMatcherTest {
-    @Test fun reconnectWaitEndsOnCallbackStopOrTimeout() {
-        val requests = UsbRequestGate()
-        val stopped = AtomicBoolean()
-        requests.begin("003", stopped, 1)
-        assertEquals(true, requests.waiting(30000))
-        assertEquals(false, requests.waiting(30001))
-        requests.begin("004", stopped, 30002)
-        requests.finish("004")
-        assertEquals(false, requests.waiting(30003))
-        requests.begin("005", stopped, 30004)
-        stopped.set(true)
-        assertEquals(false, requests.waiting(30005))
-    }
-
-    @Test fun permissionFollowsEnumerationAndExpires() {
-        val requests = UsbRequestGate()
-        val stopped = AtomicBoolean()
-        assertEquals(true, requests.begin("004", stopped, 0))
-        assertEquals(false, requests.begin("004", stopped, 1))
-        assertEquals(true, requests.begin("005", stopped, 2))
-        assertEquals(true, requests.finish("004"))
-        assertEquals(false, requests.finish("004"))
-        assertEquals(false, requests.begin("005", stopped, 30001))
-        assertEquals(true, requests.begin("005", stopped, 30002))
-        stopped.set(true)
-        assertEquals(false, requests.finish("005"))
-        assertEquals(false, requests.begin("006", stopped, 30003))
-    }
-
     @Test fun excludesVmwareMouseAndInvalidAccessoryInterfaces() {
         assertEquals(Result.IGNORE, route(0x0e0f, 3, 3))
         assertEquals(Result.IGNORE, route(0x18d1, 0x2d01, 3))
+        assertEquals(Result.IGNORE, route(0x18d1, 0x2d01, 255, adb = true))
+        assertEquals(Result.IGNORE, route(0x18d1, 0x2d01, 6))
+        assertEquals(Result.IGNORE, route(0x18d1, 0x2d01, 255, reverse = true))
         assertEquals(Result.RETRY, route(0x18d1, 0x2d01))
         assertEquals(Result.IGNORE, route(0x18d1, 0x2d01, 255, endpoints = 1))
     }
 
-    @Test fun activeAccessoryRequestBlocksOnlyTheSameNode() {
-        for (product in listOf(0x2d00, 0x2d01, 0x2d04, 0x2d05)) {
-            assertEquals(true, CarLifeUsbMatcher.scannerOwnsAccessory(0x18d1, product, true, false))
-            assertEquals(false, CarLifeUsbMatcher.scannerOwnsAccessory(0x18d1, product, false, false))
-            assertEquals(false, CarLifeUsbMatcher.scannerOwnsAccessory(0x18d1, product, true, true))
-        }
-        assertEquals(false, CarLifeUsbMatcher.scannerOwnsAccessory(0x18d1, 0x4e11, true, false))
-    }
-
-    @Test fun systemHandlerStartsPhoneButLeavesAccessoryPermissionToScanner() {
+    @Test fun systemHandlerStartsPhoneButLeavesAccessoryPermissionToHandoff() {
         for (product in listOf(0xff40, 0xff48)) {
             assertEquals(true, CarLifeUsbMatcher.hasSystemHandler(0x2717, product))
         }
@@ -70,7 +34,7 @@ class CarLifeUsbMatcherTest {
     }
 
     private fun route(vendor: Int, product: Int, type: Int = 0, adb: Boolean = false,
-                      endpoints: Int = 2): Result {
+                      endpoints: Int = 2, reverse: Boolean = false): Result {
         val device = mock(UsbDevice::class.java)
         `when`(device.vendorId).thenReturn(vendor)
         `when`(device.productId).thenReturn(product)
@@ -88,7 +52,7 @@ class CarLifeUsbMatcherTest {
         repeat(endpoints) { index ->
             val endpoint = mock(UsbEndpoint::class.java)
             `when`(endpoint.type).thenReturn(2)
-            `when`(endpoint.direction).thenReturn(if (index == 0) 128 else 0)
+            `when`(endpoint.direction).thenReturn(if ((index == 0) != reverse) 128 else 0)
             `when`(usb.getEndpoint(index)).thenReturn(endpoint)
         }
         return CarLifeUsbMatcher.classify(device)

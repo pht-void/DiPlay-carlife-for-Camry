@@ -1,7 +1,6 @@
 package com.shilapi.xcertplay
 
 import android.content.Context
-import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Looper
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
@@ -110,9 +109,7 @@ internal object PioneerCarLife {
                 PioneerVehicleWireless.supported() &&
                 sdk.javaClass.getMethod("isAttached").invoke(sdk) == false &&
                 sdk.javaClass.getMethod("isConnected").invoke(sdk) == false &&
-                app.getSystemService(UsbManager::class.java)?.deviceList?.values?.none {
-                    CarLifeUsbMatcher.classify(it) != CarLifeUsbMatcher.Result.IGNORE
-                } == true
+                !CarLifeUsbHandoff.ownsRoute() && !CarLifeUsbRouter.appleAttached(app)
         }.getOrDefault(false)
 
         private fun samePhone() = matchesTarget(phone, PioneerVehicleWireless.phones())

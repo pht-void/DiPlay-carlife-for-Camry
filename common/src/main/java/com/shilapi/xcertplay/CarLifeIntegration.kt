@@ -14,70 +14,95 @@ import android.util.Log
 import com.shilapi.xcertplay.network.CarHotspotStatus
 import java.lang.ref.WeakReference
 
-/** Builds one normal Application while initializing CarLife only when its runtime is packaged. */
+/** The CarLife receiver checks that its process name equals the package name. */
 class CamryApplication : Application() {
     private var installed = false
+    private var initializationFailed = false
+    private var restartBaseService = false
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         val process = if (Build.VERSION.SDK_INT >= 28) getProcessName() else {
-            java.io.File("/proc/self/cmdline").inputStream().bufferedReader().use {
-                it.readLine()?.substringBefore(0.toChar())
-            }
+            runCatching {
+                java.io.File("/proc/self/cmdline").bufferedReader().use {
+                    it.readLine()?.substringBefore(0.toChar())
+                }
+            }.getOrNull() ?: base.getSystemService(android.app.ActivityManager::class.java)
+                ?.runningAppProcesses?.firstOrNull { it.pid == android.os.Process.myPid() }?.processName
         }
-        CarLifeProcess.remote = process == base.packageName + ":carlife"
+        CarPlayProcess.attach(this, process)
     }
 
     override fun onCreate() {
         super.onCreate()
-        if (!CarLifeProcess.remote) return
+        ProjectionDiagnostics.install(this)
+        if (CarPlayProcess.remote) {
+            com.shilapi.xcertplay.pioneer.CamryAdaptation.initialize(this)
+            return
+        }
+        if (!CarPlayProcess.mainProcess || !CarLifeLauncher.isAvailable(this)) return
         CarLifeLauncher.install(this)
         if (Build.VERSION.SDK_INT < 29 && ProjectionMode.read(this) == ProjectionMode.CARLIFE) enableCarLife()
     }
 
-    fun enableCarLife() {
-        if (!CarLifeProcess.remote || installed) return
-        installed = true
-        CarLifeDirect.install(this)
-        CarLifeRuntime.attach(baseContext)
-        CarLifeRuntime.create()
-        if (CarLifeLauncher.isAvailable(this)) {
-            CarLifeLauncher.install(this)
+    override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+        ProjectionPreferences.forCarPlay(this, name) ?: super.getSharedPreferences(name, mode)
+
+    fun servicesStopped() {
+        restartBaseService = installed
+    }
+
+    fun enableCarLife(fromService: Boolean = false): Boolean {
+        // An SDK attempt can enqueue BaseService before it fails. Only a new launch may retry it.
+        if (fromService && initializationFailed) return false
+        if (!CarPlayProcess.mainProcess || ProjectionMode.read(this) != ProjectionMode.CARLIFE) return false
+        if (installed) {
+            if (restartBaseService) {
+                val intent = Intent().setClassName(this, "com.muyetuge.carlifevehicle.service.BaseService")
+                try {
+                    checkNotNull(androidx.core.content.ContextCompat.startForegroundService(this, intent))
+                    restartBaseService = false
+                } catch (failure: RuntimeException) {
+                    ProjectionDiagnostics.record("CarLife", "baseRestart=" + failure.javaClass.simpleName)
+                    return false
+                }
+            }
+            return true
+        }
+        return try {
+            CarLifeDirect.install(this)
+            CarLifeRuntime.create(baseContext)
             CarLifeAudio.install(this)
             CarLifeNavigation.install(this)
+            installed = true
+            initializationFailed = false
+            ProjectionDiagnostics.record("CarLife", "sdk=ready")
+            true
+        } catch (error: Throwable) {
+            initializationFailed = true
+            ProjectionDiagnostics.record("CarLife", "sdkFailure=" + error.javaClass.simpleName)
+            Log.e("CarLifeRuntime", "CarLife initialization failed", error)
+            false
+        } finally {
+            CrashRecord.ensureOutermost(this)
         }
     }
 }
 
 private object CarLifeRuntime {
-    private const val TAG = "CarLifeRuntime"
-    private const val APPLICATION_CLASS =
-        "com.muyetuge.carlifevehicle.application.MainApplication"
-
     private var delegate: Application? = null
-    private var failed = false
 
-    @Synchronized
-    fun attach(context: Context) {
-        if (delegate != null || failed) return
-        runCatching {
-            val type = Class.forName(APPLICATION_CLASS, true, context.classLoader)
-            val instance = type.getDeclaredConstructor().newInstance() as Application
-            val attach = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
-            attach.isAccessible = true
-            attach.invoke(instance, context)
-            delegate = instance
-        }.onFailure {
-            failed = true
-            Log.w(TAG, "CarLife runtime is not packaged", it)
-        }
-    }
-
-    @Synchronized
-    fun create() {
-        val instance = delegate ?: return
-        runCatching { instance.onCreate() }
-            .onFailure { Log.e(TAG, "CarLife initialization failed", it) }
+    @Synchronized fun create(context: Context) {
+        if (delegate != null) return
+        val type = Class.forName("com.muyetuge.carlifevehicle.application.MainApplication", true, context.classLoader)
+        val instance = type.getDeclaredConstructor().newInstance() as Application
+        val attach = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+        attach.isAccessible = true
+        attach.invoke(instance, context)
+        instance.onCreate()
+        val sdk = checkNotNull(Class.forName("com.baidu.carlife.sdk.receiver.CarLife").getMethod("receiver").invoke(null))
+        CarLifeSession.observe(sdk)
+        delegate = instance
     }
 }
 
@@ -99,7 +124,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     fun directRecoveryAllowed() = ::app.isInitialized && !releasing && !launching &&
         ProjectionMode.read(app) == ProjectionMode.CARLIFE && !CarPlayBackgroundSession.hasSession() &&
         !PioneerCarLife.preparing() && !PioneerCarLife.managingHotspot() &&
-        !CarLifeUsbAttachActivity.waitingForPermission() && CarLifeUsbRouter.carLifeUsbAttached(app) == false
+        !CarLifeUsbHandoff.ownsRoute()
     private var initialized = false
     private var launchGeneration = 0L
     private var launching = false
@@ -148,12 +173,13 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         }.onFailure { Log.w("CarLifeRuntime", "Projection foreground failed", it) }
     }
 
-    fun switchToCarPlay(): Boolean = releaseTransport(stopServices = true)
+    fun confirmUsb() {
+        val visible = resumedActivity?.get()
+        if (visible == null) showProjection() else CarLifeUsbHandoff.showConfirmation(visible)
+    }
 
-    private fun releaseTransport(stopServices: Boolean, usbHandoff: Boolean = false): Boolean {
-        if (!::app.isInitialized) return true
+    fun cancelLaunch() {
         launchGeneration++
-        CarLifeSession.usbHandoff = usbHandoff
         releasing = false
         launching = false
         directUntil = 0L
@@ -161,11 +187,21 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         pendingPhone = null
         pendingHotspot = false
         pendingAutomatic = true
+    }
+
+    fun switchToCarPlay(): Boolean = releaseTransport(stopServices = true)
+
+    private fun releaseTransport(stopServices: Boolean, usbHandoff: Boolean = false): Boolean {
+        if (!usbHandoff) CarLifeUsbHandoff.cancel()
+        if (!::app.isInitialized) return true
+        cancelLaunch()
+        CarLifeSession.usbHandoff = usbHandoff
         if (!CarLifeSession.releaseForCarPlay()) {
             CarLifeSession.usbHandoff = false
             return false
         }
         if (stopServices) {
+            (app as? CamryApplication)?.servicesStopped()
             for (service in listOf("MainService", "BaseService")) {
                 app.stopService(Intent().setClassName(app, "com.muyetuge.carlifevehicle.service.$service"))
             }
@@ -187,19 +223,21 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     }
 
     fun releaseThen(wirelessChange: Boolean = false, usbHandoff: Boolean = false, failed: () -> Unit = {}, complete: () -> Unit) {
-        if (releasing) return failed()
+        if (releasing && (usbHandoff || !CarLifeSession.usbHandoff)) return failed()
         if (wirelessChange && foreground) CarLifeSession.protectTransition()
+        val deadline = SystemClock.elapsedRealtime() + CarLifeUsbState.Stage.RELEASE.timeoutMs
         if (!releaseTransport(stopServices = !wirelessChange && !usbHandoff, usbHandoff = usbHandoff)) return failed()
         releasing = true
         val token = launchGeneration
-        val deadline = SystemClock.elapsedRealtime() + 5000L
+        var hotspotReleased = false
         fun checkRelease() {
-            if (token != launchGeneration) return
-            if (!CarLifeDirect.releasingRadio() && CarLifeSession.idle()) {
+            if (token != launchGeneration || !releasing) return
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (hotspotReleased && !CarLifeDirect.releasingRadio() && CarLifeSession.idle()) {
                 releasing = false
                 if (!usbHandoff || CarLifeSession.usbHandoff) complete()
-            } else if (SystemClock.elapsedRealtime() < deadline) {
-                main.postDelayed(::checkRelease, 150L)
+            } else if (remaining > 0) {
+                main.postDelayed(::checkRelease, minOf(remaining, 150L))
             } else {
                 releasing = false
                 CarLifeSession.usbHandoff = false
@@ -207,56 +245,28 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
                 failed()
             }
         }
-        PioneerCarLife.afterRelease(::checkRelease)
+        PioneerCarLife.afterRelease { hotspotReleased = true }
+        checkRelease()
     }
 
-    private fun resumeAfterUsbHandoff(context: Context, automatic: Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 3000L
-        val token = launchGeneration
-        fun checkUsb() {
-            if (!CarLifeSession.usbHandoff || token != launchGeneration) return
-            if (ProjectionMode.read(context) != ProjectionMode.CARLIFE || CarPlayBackgroundSession.hasProjection()) {
-                CarLifeSession.usbHandoff = false
-                return
-            }
-            val action = CarLifeStartup.usbHandoffAction(
-                CarLifeUsbRouter.carLifeUsbAttached(context),
-                CarLifeUsbAttachActivity.waitingForPermission(),
-                SystemClock.elapsedRealtime() >= deadline
-            )
-            if (action != CarLifeStartup.UsbHandoffAction.WAIT) CarLifeSession.usbHandoff = false
-            when (action) {
-                CarLifeStartup.UsbHandoffAction.USB -> open(context, usb = true, automatic = automatic)
-                CarLifeStartup.UsbHandoffAction.WIRELESS -> startSelected(context, automatic)
-                CarLifeStartup.UsbHandoffAction.WAIT -> main.postDelayed(::checkUsb, 150L)
-            }
-        }
-        checkUsb()
-    }
-
-    fun recoverRemovedUsb(): Boolean {
-        if (!::app.isInitialized || releasing || !CarLifeSession.wasUsb() ||
-            ProjectionMode.read(app) != ProjectionMode.CARLIFE || CarLifeUsbRouter.carLifeUsbAttached(app) != false ||
-            CarLifeUsbAttachActivity.waitingForPermission()) return false
-        releaseThen(wirelessChange = true) { startSelected(app) }
-        return true
+    fun restoreWireless(context: Context, mode: LifeWireless) {
+        if (CarLifeSession.manuallyDisconnected() || CarLifeUsbHandoff.ownsRoute() ||
+            !DiPlayPreferences.autoConnect(context) || CarLifeSession.connected() || !CarLifeSession.idle()) return
+        ProjectionDiagnostics.record("usb", "restore=$mode")
+        routeWireless(context, mode, automatic = true)
     }
 
     fun startSelected(context: Context, automatic: Boolean = true) {
-        if (!CarLifeProcess.remote) {
-            if (!CarPlayBackgroundSession.hasProjection() && ProjectionMode.read(context) == ProjectionMode.CARLIFE) {
-                CarLifeProcess.start(context, automatic)
-            }
-            return
-        }
         if (releasing || ProjectionMode.read(context) != ProjectionMode.CARLIFE ||
             !Disclaimer.acceptedForCurrentVersion(context) || CarPlayBackgroundSession.hasProjection()) return
-        if (CarLifeUsbRouter.startupRoute(context) == CarLifeUsbMatcher.Result.CARLIFE) {
+        val manualWireless = !automatic && CarLifeUsbHandoff.paused()
+        if (!manualWireless &&
+            CarLifeUsbRouter.startupRoute(context, manual = !automatic) == CarLifeUsbMatcher.Result.CARLIFE) {
             if (!automatic && CarLifeSession.connected()) showProjection()
             return
         }
         if (automatic && !DiPlayPreferences.autoConnect(context)) return
-        if (automatic && CarLifeSession.allowed() && CarLifeSession.usbTicket() == null) return
+        if (automatic && CarLifeSession.manuallyDisconnected()) return
         if (CarLifeSession.connected()) {
             showProjection()
             return
@@ -269,10 +279,10 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             val selected = ProjectionMode.wireless(context)
             val waiting = CarLifeSession.waitingWireless()
             if (waiting == LifeWireless.DIRECT && selected == LifeWireless.DIRECT &&
-                !CarLifeDirect.negotiating() && !CarLifeUsbAttachActivity.waitingForPermission()) {
+                !CarLifeDirect.negotiating() && !CarLifeUsbHandoff.ownsRoute()) {
                 CarLifeDirect.startInvites(manual = true)
             }
-            if (CarLifeDirect.negotiating() || CarLifeUsbAttachActivity.waitingForPermission() ||
+            if (CarLifeDirect.negotiating() || CarLifeUsbHandoff.ownsRoute() ||
                 selected == waiting) {
                 return showProjection()
             }
@@ -295,12 +305,14 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             open(app, hotspot = true, automatic = automatic)
             return
         }
+        val preference = ProjectionMode.wireless(app)
         val token = ++launchGeneration
         Thread({
             val phone = runCatching { WirelessPhoneRouter.connectedNow(app).singleOrNull() }
                 .getOrNull()?.takeIf { it.hint == PhoneProfiles.Hint.ANDROID_NAME }
             main.post {
-                if (token == launchGeneration && ProjectionMode.wireless(app) == choice && !CarLifeSession.connected()) {
+                if (token == launchGeneration && ProjectionMode.wireless(app) == preference &&
+                    (!automatic || DiPlayPreferences.autoConnect(app)) && !CarLifeSession.connected()) {
                     open(app, hotspot = true, pioneerPhone = phone?.address, automatic = automatic)
                 }
             }
@@ -320,6 +332,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             return
         }
         CarLifeModeSwitch.attach(activity)
+        CarLifeUsbHandoff.showConfirmation(activity)
         val requested = directUntil > SystemClock.elapsedRealtime()
         val phone = pendingPhone
         val hotspot = pendingHotspot
@@ -330,13 +343,17 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         val sdk = runCatching { receiver() }.getOrElse {
             directUntil = 0L
             usbRequested = false
+            CarLifeUsbHandoff.failed("receiver_unavailable")
             Log.w("CarLifeRuntime", "Receiver unavailable", it)
             return
         }
         runCatching {
             CarLifeSession.observe(sdk)
             CarLifeSession.resumeTransport(sdk, usbRequested, requested || hotspot)
-        }.onFailure { Log.w("CarLifeRuntime", "Session setup failed", it) }
+        }.onFailure {
+            CarLifeUsbHandoff.failed("session_setup")
+            Log.w("CarLifeRuntime", "Session setup failed", it)
+        }
         usbRequested = false
         directUntil = 0L
         if ((!requested && !hotspot) || CarPlayBackgroundSession.hasProjection()) return
@@ -378,13 +395,17 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = Unit
     override fun onActivityStopped(activity: Activity) = Unit
-    override fun onActivityDestroyed(activity: Activity) = Unit
+    override fun onActivityDestroyed(activity: Activity) = CarLifeUsbHandoff.destroyed(activity)
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
 
     fun open(context: Context, direct: Boolean = false, usb: Boolean = false, hotspot: Boolean = false,
         pioneerPhone: String? = null, automatic: Boolean = true) {
         if (releasing || ProjectionMode.read(context) != ProjectionMode.CARLIFE || CarPlayBackgroundSession.hasProjection()) return
-        (context.applicationContext as? CamryApplication)?.enableCarLife()
+        if (usb && !CarLifeUsbHandoff.handshaking() || !usb && CarLifeUsbHandoff.ownsRoute()) return
+        if ((context.applicationContext as? CamryApplication)?.enableCarLife() != true) {
+            if (usb) CarLifeUsbHandoff.failed("initialization")
+            return
+        }
         val requestedTransport = when {
             usb -> CarLifeTransport.USB
             hotspot -> CarLifeTransport.WIFI_HOTSPOT
@@ -397,15 +418,9 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             showProjection()
             return
         }
-        if (!usb && (CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(context) == true)) return
-        val recoveringWireless = usb && previous == null && CarLifeSession.waitingWireless() != null
-        val usbPreemptsLaunch = CarLifeStartup.usbPreemptsLaunch(usb, launching, previous)
-        if (usbPreemptsLaunch || recoveringWireless || previous != null && previous != requestedTransport) {
-            if (!usb && (automatic && previous != CarLifeTransport.USB || CarLifeUsbRouter.carLifeUsbAttached(context) != false)) return
-            releaseThen(usbHandoff = usb) {
-                if (usb) resumeAfterUsbHandoff(context.applicationContext, automatic)
-                else startSelected(context, automatic)
-            }
+        if (previous != null && previous != requestedTransport) {
+            if (usb) return CarLifeUsbHandoff.failed("owner_busy")
+            if (!automatic) releaseThen(wirelessChange = true) { startSelected(context, automatic = false) }
             return
         }
         if (launching || !CarLifeSession.claim(requestedTransport)) return
@@ -435,7 +450,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
                         .setClassName(app.packageName, ACTIVITY_CLASS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
                 )
-                Handler(Looper.getMainLooper()).postDelayed({
+                if (!usb) main.postDelayed({
                     if (ticket == launchGeneration && launching) {
                         launching = false
                         usbRequested = false
@@ -450,6 +465,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
                 directUntil = 0L
                 pendingPhone = null
                 pendingHotspot = false
+                if (usb) CarLifeUsbHandoff.failed("launch_failed")
                 Log.w("CarLifeRuntime", "Could not open CarLife", it)
             }
         }

@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.connection
 
 import android.content.Context
+import com.shilapi.xcertplay.ProjectionDiagnostics
 import com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig
 import com.shilapi.xcertplay.orchestration.CarPlayTransport
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
@@ -36,11 +37,16 @@ internal class ConnectionProgressHistory(context: Context) {
             median(samples.map { it.totalMillis }),
         )
         val continuing = previous?.takeIf { !it.hasRendered && it.profile == profile }
+        val attempt = (continuing?.attempt ?: 0) + 1
         return ConnectionProgress(
-            profile, wireless, (continuing?.attempt ?: 0) + 1,
+            profile, wireless, attempt,
             continuing?.overallStartedMillis ?: ConnectionProgress.monotonicMillis(),
             baseline, samples.size,
             channel = channel,
+            onStageChanged = { step, outcome, elapsed ->
+                ProjectionDiagnostics.record("CarPlay", "route=$channel attempt=$attempt " +
+                    "stage=${step.key} result=$outcome elapsedMs=$elapsed")
+            },
             onCompleted = { timing ->
                 // Enqueue only: no JSON, preference writes or file I/O on the video/protocol thread.
                 writer.execute {

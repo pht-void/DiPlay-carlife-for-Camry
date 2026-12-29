@@ -13,23 +13,6 @@ class CarLifeStartupTest {
             CarLifeStartup.transportAction(usb = true, wireless = false, stopped = false, type = 2) { true })
     }
 
-    @Test fun usbAttachPreemptsUnobservedWirelessLaunch() {
-        assertEquals(true, CarLifeStartup.usbPreemptsLaunch(true, true, null))
-        assertEquals(true, CarLifeStartup.usbPreemptsLaunch(true, true, CarLifeTransport.WIFI_DIRECT))
-        assertEquals(true, CarLifeStartup.usbPreemptsLaunch(true, true, CarLifeTransport.WIFI_HOTSPOT))
-        assertEquals(false, CarLifeStartup.usbPreemptsLaunch(false, true, CarLifeTransport.WIFI_DIRECT))
-        assertEquals(false, CarLifeStartup.usbPreemptsLaunch(true, false, null))
-        assertEquals(false, CarLifeStartup.usbPreemptsLaunch(true, true, CarLifeTransport.USB))
-    }
-
-    @Test fun usbHandoffWaitsForReenumerationBeforeWirelessFallback() {
-        assertEquals(CarLifeStartup.UsbHandoffAction.USB, CarLifeStartup.usbHandoffAction(true, false, false))
-        assertEquals(CarLifeStartup.UsbHandoffAction.WAIT, CarLifeStartup.usbHandoffAction(false, false, false))
-        assertEquals(CarLifeStartup.UsbHandoffAction.WAIT, CarLifeStartup.usbHandoffAction(null, false, false))
-        assertEquals(CarLifeStartup.UsbHandoffAction.WAIT, CarLifeStartup.usbHandoffAction(false, true, true))
-        assertEquals(CarLifeStartup.UsbHandoffAction.WIRELESS, CarLifeStartup.usbHandoffAction(false, false, true))
-    }
-
     @Test fun recoveryLeavesGroupInitiationToPhoneBeforeLegacyFallback() {
         val peer = CarLifeStartup.FastPeer(allowInvite = false)
         assertEquals(DirectAction.WAIT, peer.action(0, true, false, false))

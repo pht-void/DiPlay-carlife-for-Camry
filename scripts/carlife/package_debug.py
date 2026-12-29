@@ -79,7 +79,7 @@ def run(command: list[str], *, capture: bool = False) -> subprocess.CompletedPro
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", type=Path, default=ROOT / "mobile/build/outputs/apk/debug/mobile-debug.apk")
-    parser.add_argument("--runtime", type=Path, default=ROOT / ".private/carlife/runtime-hud")
+    parser.add_argument("--runtime", type=Path, default=ROOT / ".private/carlife/runtime-r122-final")
     parser.add_argument("--output", type=Path, default=ROOT / ".private/carlife/output/DiPlay-CarLife-2026-debug.apk")
     parser.add_argument("--build-tools", help="Android build-tools directory")
     parser.add_argument("--keystore", type=Path, default=Path.home() / ".android" / "debug.keystore")

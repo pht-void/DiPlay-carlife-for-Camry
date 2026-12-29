@@ -76,7 +76,6 @@
 
         <activity
             android:name="com.muyetuge.carlifevehicle.activity.MainActivity"
-            android:process=":carlife"
             android:configChanges="density|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="false"
@@ -85,20 +84,17 @@
 
         <service
             android:name="com.muyetuge.carlifevehicle.service.MainService"
-            android:process=":carlife"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="false" />
 
         <service
             android:name="com.muyetuge.carlifevehicle.service.BaseService"
-            android:process=":carlife"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
         <provider
             android:name="carlife.androidx.startup.InitializationProvider"
-            android:process=":carlife"
             android:authorities="${applicationId}.carlife-startup"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="false">
@@ -115,7 +111,6 @@
 
         <activity
             android:name="com.shilapi.xcertplay.CarLifeUsbAttachActivity"
-            android:process=":carlife"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="true"
             android:theme="@android:style/Theme.NoDisplay">
@@ -128,7 +123,6 @@
 
         <receiver
             android:name="com.shilapi.xcertplay.CarLifeUsbRouter"
-            android:process=":carlife"
             android:enabled="${carlifeComponentsEnabled}"
             android:exported="true">
             <intent-filter>
@@ -137,17 +131,33 @@
             </intent-filter>
         </receiver>
 
+        <!-- Keep the controller, live video, VPN and hardware key handlers in one process. -->
+        <activity android:name="com.shilapi.xcertplay.CarPlayHostActivity" android:process=":carplay" />
+        <activity android:name="com.shilapi.xcertplay.CarPlayVideoActivity" android:process=":carplay" />
+        <activity android:name="com.shilapi.xcertplay.AdbClusterActivity" android:process=":carplay" />
+        <receiver android:name="com.shilapi.xcertplay.NavigationWidget" android:process=":carplay" />
+        <service android:name="com.shilapi.xcertplay.pioneer.PioneerDebugService" android:process=":carplay" />
+        <activity android:name="com.shilapi.xcertplay.pioneer.PioneerDebugActivity" android:process=":carplay" />
+        <service android:name="com.shilapi.xcertplay.DiPlaySessionService" android:process=":carplay" />
+        <service android:name="com.shilapi.xcertplay.WheelKeyService" android:process=":carplay" />
+        <service android:name="com.shilapi.xcertplay.MapEmbedService" android:process=":carplay"
+            android:enabled="@bool/map_embed_service_supported" tools:targetApi="30" />
+        <service android:name="com.shilapi.xcertplay.network.CarPlayVpnService" android:process=":carplay" />
+        <service android:name="com.shilapi.xcertplay.telecom.PhoneAudioConnectionService" android:process=":carplay"
+            android:enabled="@bool/phone_audio_service_supported" tools:targetApi="26" />
+
+        <provider
+            android:name="com.shilapi.xcertplay.CarPlayWheelProvider"
+            android:authorities="${applicationId}.carplay-wheel"
+            android:exported="false" />
         <provider
             android:name="com.shilapi.xcertplay.ProjectionStateProvider"
             android:authorities="${applicationId}.projection-state"
-            android:enabled="${carlifeComponentsEnabled}"
             android:exported="false" />
-
         <receiver
-            android:name="com.shilapi.xcertplay.CarLifeCommandReceiver"
-            android:enabled="${carlifeComponentsEnabled}"
+            android:name="com.shilapi.xcertplay.CarPlayCommandReceiver"
             android:exported="false"
-            android:process=":carlife" />
+            android:process=":carplay" />
     </application>
 
 </manifest>

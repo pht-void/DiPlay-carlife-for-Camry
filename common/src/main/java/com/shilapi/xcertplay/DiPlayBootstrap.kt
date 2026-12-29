@@ -80,9 +80,7 @@ internal object DiPlayPreferences {
         }
         return defaultConnectionMode(context).wireless(AirPlayPersistence.loadWirelessEnabled(context))
     }
-    fun autoConnect(context: Context) = if (CarLifeProcess.remote) {
-        CarLifeProcess.state(context, "automatic").getBoolean("value")
-    } else prefs(context).getBoolean("auto_connect",
+    fun autoConnect(context: Context) = prefs(context).getBoolean("auto_connect",
         CarLifeLauncher.isAvailable(context) && ProjectionMode.read(context) != ProjectionMode.CHOOSE)
     fun saveAutoConnect(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean("auto_connect", value).apply()

@@ -20,7 +20,7 @@ fun updateChannelFor(buildType: String): String =
     requestedUpdateChannel ?: if (buildType == "debug") "beta" else "stable"
 val carLifeRuntime = providers.gradleProperty("diplayCarLifeRuntime").orNull?.let(::file)
 
-val camryVersion = providers.gradleProperty("camryVersion").getOrElse("12.1")
+val camryVersion = providers.gradleProperty("camryVersion").getOrElse("12.2")
 require(camryVersion.matches(Regex("[0-9]+([.][0-9]+)+")))
 
 // Local builds bundle the project-local identity by default. Keep it outside Git.
@@ -86,6 +86,7 @@ dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(platform(libs.androidx.compose.bom))
     implementation(project(":common"))
+    implementation(project(":pioneer-adapter"))
     implementation(project(":shared"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.app.projected)

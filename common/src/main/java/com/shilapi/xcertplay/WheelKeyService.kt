@@ -41,6 +41,9 @@ import com.shilapi.xcertplay.hud.BydOutputSettings
  * the Tang the console's volume sends the same codes as the wheel's, so it zooms and moves too.
  */
 class WheelKeyService : AccessibilityService() {
+    override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+        ProjectionPreferences.forCarPlay(applicationContext, name) ?: super.getSharedPreferences(name, mode)
+
     private val keys = WheelZoomKeys()
     private val navigationKeys = NavigationWheelKeyPolicy()
     private val joystick = WheelJoystick()
@@ -106,6 +109,7 @@ class WheelKeyService : AccessibilityService() {
     override fun onServiceConnected() {
         lastObservedDoubleSiriEvent = null
         running = this
+        if (CarPlayProcess.remote) CarPlayWheelEndpoint.connect(application)
         NavigationWheelSettings.recordAuthorization(this)
         CarPlayCallKeys.install(this)
         // Lets the watcher for other apps' calls run whenever this accessibility service does.
@@ -120,6 +124,7 @@ class WheelKeyService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         if (running === this) {
             running = null
+            if (CarPlayProcess.remote) CarPlayWheelEndpoint.disconnect()
             lastObservedDoubleSiriEvent = null
             note("wheel key service unbound")
         }
@@ -136,6 +141,7 @@ class WheelKeyService : AccessibilityService() {
     override fun onDestroy() {
         if (running === this) {
             running = null
+            if (CarPlayProcess.remote) CarPlayWheelEndpoint.disconnect()
             lastObservedDoubleSiriEvent = null
             note("wheel key service destroyed")
         }
@@ -278,6 +284,11 @@ class WheelKeyService : AccessibilityService() {
                     val done = learnt
                     val refused = learningRefused
                     clearLearning(notify = false)
+                    // The settings process validates the request again before saving a remote capture.
+                    if (CarPlayProcess.remote) {
+                        done?.invoke(role, key)
+                        return@let WheelZoomKeys.Action.CONSUME
+                    }
                     val taken = WheelZoomSettings.conflict(this, role, key)
                     if (taken != null) {
                         note("$role key $key refused: it is the $taken key")
@@ -496,7 +507,7 @@ class WheelKeyService : AccessibilityService() {
         @Volatile private var lastObservedDoubleSiriEvent: WheelKeyEventFingerprint? = null
         private val restoring = AtomicBoolean(false)
 
-        fun connected(): Boolean = running != null
+        fun connected(): Boolean = if (CarPlayProcess.mainProcess) CarPlayWheelBridge.connected() else running != null
 
         /** The window uses this to avoid duplicating an event that the bound input filter processed. */
         internal fun observedDoubleSiri(event: KeyEvent): Boolean =
@@ -506,6 +517,7 @@ class WheelKeyService : AccessibilityService() {
         /** A key that another active role uses goes to [refused] with that role, unassigned. */
         fun learn(role: WheelZoomSettings.Role, cancelled: () -> Unit = {}, refused: (WheelZoomSettings.Role) -> Unit = {},
             done: (WheelZoomSettings.Role, WheelKey) -> Unit): Boolean {
+            if (CarPlayProcess.mainProcess) return CarPlayWheelBridge.learn(role, cancelled, refused, done)
             val service = running ?: return false
             if (!WheelZoomSettings.anyEnabled(service)) return false
             service.clearLearning()
@@ -517,11 +529,17 @@ class WheelKeyService : AccessibilityService() {
             return true
         }
 
-        fun cancelLearning() { running?.onMain { clearLearning() } }
+        fun cancelLearning() {
+            if (CarPlayProcess.mainProcess) CarPlayWheelBridge.cancelLearning()
+            else running?.onMain { clearLearning() }
+        }
 
-        fun isLearning(): Boolean = running?.learning != null
+        fun isLearning(): Boolean = if (CarPlayProcess.mainProcess) CarPlayWheelBridge.isLearning() else running?.learning != null
 
-        fun settingsChanged() { running?.onMain { settingsChanged() } }
+        fun settingsChanged() {
+            if (CarPlayProcess.mainProcess) CarPlayWheelBridge.settingsChanged()
+            else running?.onMain { settingsChanged() }
+        }
 
         fun enabledInSettings(context: Context): Boolean {
             val list = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)

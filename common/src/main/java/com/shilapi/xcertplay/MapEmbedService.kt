@@ -43,7 +43,7 @@ class MapEmbedService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        stopObservingSharing = AirPlayPersistence.observeLauncherMapSharing(this) { enabled ->
+        stopObservingSharing = AirPlayPersistence.observeLauncherMapSharing(applicationContext) { enabled ->
             if (!enabled) {
                 if (Looper.myLooper() == main.looper) revokeSharing()
                 else main.post { revokeSharing() }
@@ -85,7 +85,7 @@ class MapEmbedService : Service() {
             return
         }
         val error = when {
-            !AirPlayPersistence.loadLauncherMapSharing(this) -> ERROR_DISABLED
+            !AirPlayPersistence.loadLauncherMapSharing(applicationContext) -> ERROR_DISABLED
             data.getBinder(KEY_HOST_TOKEN) == null -> ERROR_BAD_REQUEST
             else -> null
         }

@@ -9,7 +9,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.hardware.usb.UsbManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pManager
@@ -91,8 +90,12 @@ internal object CarLifeDirect {
     @JvmStatic fun selected(type: Int) {
         if (programmatic.get() == true || !::app.isInitialized || !CarLifeSession.allowed() ||
             CarLifeSession.connected() || ProjectionMode.read(app) != ProjectionMode.CARLIFE) return
+        if (type == 2) {
+            if (!CarLifeUsbHandoff.ownsRoute()) CarLifeUsbRouter.retry(app)
+            return
+        }
         if (type != 9 && type != 5) return stopInvites()
-        if (CarLifeUsbAttachActivity.waitingForPermission() || CarLifeUsbRouter.carLifeUsbAttached(app) == true) return
+        if (CarLifeUsbHandoff.ownsRoute()) return
         val mode = if (type == 9) LifeWireless.DIRECT else LifeWireless.HOTSPOT
         ProjectionMode.saveWireless(app, mode)
         PioneerCarLife.stop()
@@ -116,8 +119,7 @@ internal object CarLifeDirect {
             CarLifeSession.connected() || CarLifeSession.currentTransport()?.let { it != CarLifeTransport.WIFI_DIRECT } == true ||
             CarLifeSession.waitingWireless() != LifeWireless.DIRECT ||
             CarPlayBackgroundSession.hasSession() || ProjectionMode.read(app) != ProjectionMode.CARLIFE ||
-            PioneerCarLife.managingHotspot() || CarLifeUsbAttachActivity.waitingForPermission() ||
-            CarLifeUsbRouter.carLifeUsbAttached(app) == true || !PioneerCarLife.accepts(device.address)) return false
+            PioneerCarLife.managingHotspot() || CarLifeUsbHandoff.ownsRoute() || !PioneerCarLife.accepts(device.address)) return false
         if (!owner.javaClass.getDeclaredField("isReady").apply { isAccessible = true }.getBoolean(owner)) return false
         if (owner.javaClass.getDeclaredField("connectedCommunicator").apply { isAccessible = true }.get(owner) != null) return false
         true
@@ -150,7 +152,7 @@ internal object CarLifeDirect {
 
     @JvmStatic @Synchronized fun retryBonded(owner: Any, device: BluetoothDevice): Boolean {
         val ticket = CarLifeSession.usbTicket() ?: return false
-        if (CarPlayBackgroundSession.hasProjection() || releasing?.ticket == ticket) return false
+        if (CarLifeUsbHandoff.ownsRoute() || CarPlayBackgroundSession.hasProjection() || releasing?.ticket == ticket) return false
         val window = retries.getOrPut(owner) { RetryWindow() }
         val now = SystemClock.elapsedRealtime()
         if (now < window.next) return false
@@ -175,7 +177,7 @@ internal object CarLifeDirect {
         if (socket == null || channel == null) return
         val ticket = CarLifeSession.usbTicket() ?: return
         main.post {
-            if (ticket != CarLifeSession.usbTicket() || current?.socket === socket || releasing?.ticket == ticket) return@post
+            if (CarLifeUsbHandoff.ownsRoute() || ticket != CarLifeSession.usbTicket() || current?.socket === socket || releasing?.ticket == ticket) return@post
             if (!PioneerCarLife.accepts(socket.remoteDevice.address)) return@post
             val manager = app.getSystemService(WifiP2pManager::class.java) ?: return@post
             CarLifeBle.stop()
@@ -230,6 +232,11 @@ internal object CarLifeDirect {
         attempt.finishDiscovery()
         return true
     }
+
+    fun activePhone(): String? = runCatching {
+        val remote = current?.socket?.remoteDevice ?: return null
+        remote.address.takeIf { remote.bondState == BluetoothDevice.BOND_BONDED && validAddress(it) }
+    }.getOrNull()
 
     fun established() {
         recoveringInvites = false
@@ -349,7 +356,7 @@ internal object CarLifeDirect {
 
         private fun active() = current === this && ticket == CarLifeSession.usbTicket() &&
             !formed && socket.isConnected && elapsed < 60_000 && !CarPlayBackgroundSession.hasProjection() &&
-            !CarLifeUsbAttachActivity.waitingForPermission()
+            !CarLifeUsbHandoff.ownsRoute()
 
         override fun run() {
             if (!active()) return stopWatching()

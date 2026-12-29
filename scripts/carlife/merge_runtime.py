@@ -345,6 +345,17 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(args.base) as base, zipfile.ZipFile(resources_apk) as runtime_resources:
         base_names = set(base.namelist())
+        # The SDK and launcher share a callback contract. Older runtime bundles
+        # cannot dispatch transport ownership or open the authorized AOA node.
+        runtime_dex = [path.read_bytes() for path in sorted((args.runtime / "dex").glob("*.dex"))]
+        if not runtime_dex:
+            raise SystemExit("Missing CarLife runtime DEX")
+        handoff = b"Lcom/shilapi/xcertplay/CarLifeUsbHandoff;"
+        if any(handoff in base.read(name) for name in base_names if dex_number(name)):
+            required = (handoff, b"scannerDevice", b"bindTransport", b"acceptsTransport", b"permitSelection")
+            if not all(any(symbol in dex for dex in runtime_dex) for symbol in required):
+                raise SystemExit("Obsolete CarLife USB callbacks. Rebuild with provision_runtime_2026.py.")
+
         dex_numbers = [number for name in base_names if (number := dex_number(name)) is not None]
         next_dex = max(dex_numbers, default=1) + 1
 
@@ -362,8 +373,8 @@ def main() -> None:
                 else:
                     output.writestr(copy(info), base.read(name))
 
-            for index, dex in enumerate(sorted((args.runtime / "dex").glob("*.dex")), next_dex):
-                copy_entry(output, f"classes{index}.dex", dex.read_bytes())
+            for index, dex in enumerate(runtime_dex, next_dex):
+                copy_entry(output, f"classes{index}.dex", dex)
 
             for info in runtime_resources.infolist():
                 if info.is_dir() or not info.filename.startswith("clres/"):

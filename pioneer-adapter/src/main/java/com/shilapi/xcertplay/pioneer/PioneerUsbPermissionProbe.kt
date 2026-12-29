@@ -86,13 +86,13 @@ object PioneerUsbPermissionProbe {
         val directory = File(root, token).apply { check(mkdir()) }
         Os.chmod(directory.path, 0x1c0)
         PioneerConnectionTasks.update("permission-request", "RUNNING", "waiting-root")
-        PioneerRootSession.ready(app, stillCurrent)
+        val owner = PioneerRootSession.ready(app, stillCurrent)
         PioneerConnectionTasks.update("permission-request", "RUNNING")
         val deadline = SystemClock.elapsedRealtime() + 15000
         val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
-        val appStart = File("/proc/self/stat").readText().substringAfterLast(") ").split(' ')[19]
         val request = JSONObject().put("token", token).put("action", action).put("camryAdaptation", CamryAdaptation.requestMode()).put("package", app.packageName)
-            .put("uid", app.applicationInfo.uid).put("apk", app.applicationInfo.sourceDir).put("appPid", Process.myPid()).put("appStart", appStart)
+            .put("uid", app.applicationInfo.uid).put("apk", app.applicationInfo.sourceDir)
+            .put("appPid", owner.getInt("appPid")).put("appStart", owner.getString("appStart"))
             .put("boot", boot).put("requestedAtMs", SystemClock.elapsedRealtime()).put("deadline", deadline).put("node", device.deviceName)
             .put("deviceId", device.deviceId).put("vid", device.vendorId).put("pid", device.productId)
             .put("identityHash", identity).put("carLife", carLife)

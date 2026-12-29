@@ -921,15 +921,19 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
+    override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+        ProjectionPreferences.forCarPlay(applicationContext, name) ?: super.getSharedPreferences(name, mode)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val mode = ProjectionMode.read(this)
+        if (CarPlayProcess.remote) ProjectionPreferences.refreshAll()
+        val mode = if (CarPlayProcess.remote) CarPlayProcess.protocol(this) else ProjectionMode.read(this)
         if (mode != ProjectionMode.CARPLAY) {
             if (mode == ProjectionMode.CHOOSE) startActivity(Intent(this, DiPlayActivity::class.java))
             finish()
             return
         }
-        if (isIphoneUsbAttachment(intent) && CarLifeLauncher.busy()) {
+        if (!CarPlayProcess.remote && isIphoneUsbAttachment(intent) && CarLifeLauncher.busy()) {
             finish()
             return
         }
@@ -963,7 +967,7 @@ class CarPlayHostActivity : ComponentActivity() {
             OwnScreenStart.start(this, Intent(this, DiPlayActivity::class.java), ::appendLog)
             finish(); return
         }
-        if (!CarLifeLauncher.switchToCarPlay()) {
+        if (!CarPlayProcess.remote && !CarLifeLauncher.switchToCarPlay()) {
             finish()
             return
         }
@@ -6877,6 +6881,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val oldController = controller ?: pendingVehicleTeardown
         val oldSink = sink
         CarPlayMediaKeys.detach(oldController)
+        CarPlayBackgroundSession.closing(oldController)
         CarPlayBackgroundSession.clear(oldController, expectedOwner = this)
         controller = null
         oldSink?.let(retiringSinks::add)
@@ -6895,8 +6900,14 @@ class CarPlayHostActivity : ComponentActivity() {
             Log.i(TAG, "shutdown complete clean=$clean")
             applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
             teardownExecutor.shutdown()
-            mainHandler.post { completion() }
-            if (terminateProcess) Process.killProcess(Process.myPid())
+            mainHandler.post {
+                CarPlayBackgroundSession.finishedClosing(oldController, clean)
+                completion()
+            }
+            if (terminateProcess) {
+                ProjectionDiagnostics.beforeProcessExit()
+                Process.killProcess(Process.myPid())
+            }
         }
     }
 
@@ -7658,18 +7669,52 @@ internal fun statusBarHiddenByAnotherWindow(display: CarPlaySessionDisplay, widt
 /** Process-local hand-off for keeping the CarPlay session alive while no Activity is visible. */
 internal object CarPlayBackgroundSession {
     @Volatile private var hostActivity: java.lang.ref.WeakReference<CarPlayHostActivity>? = null
-    fun markHost(activity: CarPlayHostActivity) { hostActivity = java.lang.ref.WeakReference(activity) }
-    fun usbRemoved() { hostActivity?.get()?.resumeWirelessAfterUsb() }
-    fun clearHost(activity: CarPlayHostActivity) { if (hostActivity?.get() === activity) hostActivity = null }
-    fun hasHost(): Boolean = hostActivity?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
+    fun markHost(activity: CarPlayHostActivity) {
+        hostActivity = java.lang.ref.WeakReference(activity)
+        CarPlayProcess.hostChanged(true)
+    }
+    fun usbRemoved() {
+        if (CarPlayProcess.mainProcess) {
+            if (hasProjection()) CarPlayProcess.command("usbRemoved")
+        } else hostActivity?.get()?.resumeWirelessAfterUsb()
+    }
+    fun clearHost(activity: CarPlayHostActivity) {
+        if (hostActivity?.get() === activity) {
+            hostActivity = null
+            CarPlayProcess.hostChanged(false)
+        }
+    }
+    fun hasHost(): Boolean = CarPlayProcess.hasHost ||
+        hostActivity?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
     fun hasProjection(): Boolean = hasHost() || hasSession()
     @Volatile var active = false
+        get() = if (CarPlayProcess.mainProcess) CarPlayProcess.active else field
+        set(value) {
+            field = value
+            CarPlayProcess.publish()
+        }
     @Volatile var callPopupReady = false
     private var stopAction: (((() -> Unit)) -> Unit)? = null
     private var stopping = false
     private var owner: Any? = null
     @Synchronized fun isOwner(candidate: Any): Boolean = owner === candidate
-    @Synchronized fun hasSession(): Boolean = stopAction != null || stopping
+    @Synchronized fun hasSession(): Boolean = stopAction != null || stopping || CarPlayProcess.session != null
+    fun sessionIdentity(): Any? = CarPlayProcess.session ?: snapshot()?.controller
+    private var closingController: CarPlayController? = null
+    fun isClosing() = closingController != null
+    fun closing(controller: CarPlayController?) {
+        if (controller != null) closingController = controller
+    }
+    fun finishedClosing(controller: CarPlayController?, clean: Boolean) {
+        if (clean && closingController === controller) closingController = null
+        CarPlayProcess.publish()
+    }
+    fun releaseConfirmed(): Boolean {
+        val pending = closingController
+        if (pending != null && pending.awaitClosed(0L)) closingController = null
+        CarPlayProcess.publish()
+        return closingController == null && !hasProjection()
+    }
     private val stopWaiters = mutableListOf<() -> Unit>()
 
     fun stopForCarLife(completion: () -> Unit) {
@@ -7679,6 +7724,10 @@ internal object CarPlayBackgroundSession {
     }
 
     fun stop(completion: () -> Unit = {}) {
+        if (CarPlayProcess.mainProcess) {
+            CarPlayProcess.command("stop") { success -> if (success) completion() }
+            return
+        }
         val action: (((() -> Unit)) -> Unit)?
         synchronized(this) {
             if (stopping) { stopWaiters.add(completion); return }
@@ -7728,6 +7777,7 @@ internal object CarPlayBackgroundSession {
         this.width = width
         this.height = height
         this.display = display
+        CarPlayProcess.controllerChanged(controller)
     }
 
     @Synchronized
@@ -7739,7 +7789,11 @@ internal object CarPlayBackgroundSession {
         }
         controller = null
         sink = null
-        if (!keepOwner) { stopAction = null; owner = null }
+        if (!keepOwner) {
+            stopAction = null
+            owner = null
+            CarPlayProcess.controllerChanged(null)
+        }
         active = false
         callPopupReady = false
         width = 0
