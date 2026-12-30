@@ -32,6 +32,9 @@ internal object CarLifeDirectDatagram {
     private lateinit var app: Context
     @Volatile private var current: Listener? = null
 
+    fun groupIdentity(): CarLifeDirectGroupRelease.Identity? =
+        current?.takeIf { it.ticket == CarLifeSession.usbTicket() }?.groupIdentity
+
     fun install(context: Context) {
         app = context.applicationContext
     }
@@ -99,6 +102,8 @@ internal object CarLifeDirectDatagram {
         private var nextDiscovery = SystemClock.elapsedRealtime() + 30_000L
         private var listening = false
         private var snapshotState: String? = null
+        var groupIdentity: CarLifeDirectGroupRelease.Identity? = null
+            private set
         private var querySerial = 0L
         private var queryUntil = 0L
         private val bluetooth = BluetoothProgress(owner)
@@ -150,6 +155,7 @@ internal object CarLifeDirectDatagram {
                     if (serial != querySerial || !eligible()) return@requestGroupInfo
                     queryUntil = 0L
                     val client = group?.clientList?.singleOrNull()
+                    groupIdentity = group?.let(CarLifeDirectGroupRelease.Identity::of)
                     val network = group?.`interface`?.let { NetworkInterface.getByName(it) }
                     val local = network?.interfaceAddresses?.singleOrNull { it.address is Inet4Address }
                     val peerName = client?.deviceName

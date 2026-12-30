@@ -12,6 +12,7 @@ import java.lang.reflect.Proxy
 internal object CarLifeSession {
     private val main = Handler(Looper.getMainLooper())
     private val directRecovery = CarLifeDirectRecovery(main)
+    private val usbDirectRecovery = CarLifeDirectRecovery(main)
     private val delays = longArrayOf(1000, 3000, 8000, 15000)
     private var pending: Runnable? = null
     private var attempts = 0
@@ -64,6 +65,7 @@ internal object CarLifeSession {
     }
 
     fun recoveringWireless() = wirelessRecovery || pending != null && currentTransport() != CarLifeTransport.USB
+    fun videoEpoch(): Long? = transportEpoch.takeUnless { suspended || intentional }
     fun manuallyDisconnected() = intentional
     fun wirelessIdentity() = directPhone.takeIf { established == CarLifeTransport.WIFI_DIRECT }
 
@@ -141,8 +143,9 @@ internal object CarLifeSession {
         arbiter.release(transport)
     }
 
-    private fun cancel() {
+    private fun cancel(preserveUsbRecovery: Boolean = false) {
         directRecovery.cancel()
+        if (!preserveUsbRecovery) usbDirectRecovery.cancel()
         reconnectUntil = 0L
         generation++
         CarLifeDirect.cancel()
@@ -168,10 +171,10 @@ internal object CarLifeSession {
         arbiter.release()
     }
 
-    fun activate(newTransport: Boolean = false) {
+    fun activate(newTransport: Boolean = false, preserveUsbRecovery: Boolean = false) {
         wirelessRecovery = false
         if (newTransport) transportEpoch++
-        cancel()
+        cancel(preserveUsbRecovery)
         intentional = false
         suspended = false
     }
@@ -270,6 +273,23 @@ internal object CarLifeSession {
                 Log.w("CarLifeSession", "Direct transport rebuild failed", it)
             }
         }
+    }
+
+    fun watchUsbDirectRestore(context: android.content.Context) {
+        val epoch = videoEpoch() ?: return
+        usbDirectRecovery.armAfterUsb(
+            eligible = {
+                epoch == videoEpoch() && CarLifeVideoProgress.frames() == 0L && !suspended && !intentional &&
+                    (!connected() || CarLifeLauncher.inForeground()) &&
+                    DiPlayPreferences.autoConnect(context) &&
+                    currentTransport() == CarLifeTransport.WIFI_DIRECT && CarLifeLauncher.directRecoveryAllowed()
+            },
+            negotiating = {
+                !idle() || CarLifeDirect.negotiating() || CarLifeDirect.releasingRadio() ||
+                    usbTicket()?.let(CarLifeDirect::bluetoothPending) == true
+            },
+            progress = { CarLifeTiming.progress },
+        ) { CarLifeLauncher.rebuildDirectAfterUsb() }
     }
 
     private fun confirmed(sdk: Any, type: Int) = runCatching {
@@ -393,7 +413,7 @@ internal object CarLifeSession {
                     CarLifeDirect.established()
                 }
                 if (transport == CarLifeTransport.USB) CarLifeUsbHandoff.connected()
-                activate()
+                activate(preserveUsbRecovery = transport == CarLifeTransport.WIFI_DIRECT)
                 PioneerCarLife.connected(transport)
                 if (transport == CarLifeTransport.WIFI_HOTSPOT) verifyHotspotForeground(sdk)
                 if (transport == established) return

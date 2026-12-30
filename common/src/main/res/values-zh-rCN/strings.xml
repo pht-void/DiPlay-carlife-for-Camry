@@ -1001,4 +1001,11 @@
 
     <!-- Feedback -->
     <string name="home_title">DiPlay凯美瑞A导航适配版</string>
+    <string name="carlife_usb_checking">正在检查 USB 设备</string>
+    <string name="carlife_usb_permission">等待 USB 授权</string>
+    <string name="carlife_usb_releasing">正在释放原连接</string>
+    <string name="carlife_usb_enumerating">正在准备 USB 配件</string>
+    <string name="carlife_usb_handshake">USB 已打开，等待手机握手</string>
+    <string name="carlife_usb_retrying">USB 连接失败，正在重试一次</string>
+    <string name="carlife_usb_restoring">正在恢复无线连接</string>
 </resources>

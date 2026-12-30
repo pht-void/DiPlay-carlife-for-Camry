@@ -1045,4 +1045,11 @@
     <string name="diagnostic_same_wifi_required">Important: Your phone and head unit must be connected to the same Wi-Fi network. If using the car hotspot, connect your phone to it before scanning.</string>
 
     <!-- Feedback -->
+    <string name="carlife_usb_checking">Checking USB device</string>
+    <string name="carlife_usb_permission">Waiting for USB permission</string>
+    <string name="carlife_usb_releasing">Releasing previous connection</string>
+    <string name="carlife_usb_enumerating">Preparing USB accessory</string>
+    <string name="carlife_usb_handshake">USB opened · Waiting for phone handshake</string>
+    <string name="carlife_usb_retrying">USB connection failed · Retrying once</string>
+    <string name="carlife_usb_restoring">Restoring wireless connection</string>
 </resources>

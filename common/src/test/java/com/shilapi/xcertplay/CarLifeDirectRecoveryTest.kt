@@ -72,4 +72,47 @@ class CarLifeDirectRecoveryTest {
         advance(1)
         assertEquals(1, rebuilds)
     }
+
+    @Test fun usbRestoreAllowsTheCapturedSixtyFourSecondHandshake() {
+        busy = true
+        var progress = 0L
+        recovery.armAfterUsb({ eligible }, { busy }, { progress }) { rebuilds++ }
+        advance(47)
+        progress++
+        advance(17)
+        assertEquals(0, rebuilds)
+        eligible = false // The new session has rendered its first frame.
+        advance(40)
+        assertEquals(0, rebuilds)
+    }
+
+    @Test fun usbRestoreRebuildsOnceAtDeadlineEvenWhenSdkRemainsBusy() {
+        busy = true
+        recovery.armAfterUsb({ eligible }, { busy }, { 0L }) { rebuilds++ }
+        advance(89)
+        assertEquals(0, rebuilds)
+        advance(1)
+        assertEquals(1, rebuilds)
+        advance(180)
+        assertEquals(1, rebuilds)
+    }
+
+    @Test fun usbRestoreProgressDefersAnOtherwiseIdleRebuild() {
+        var progress = 0L
+        recovery.armAfterUsb({ eligible }, { false }, { progress }) { rebuilds++ }
+        advance(14)
+        progress++
+        advance(15)
+        assertEquals(0, rebuilds)
+        advance(1)
+        assertEquals(1, rebuilds)
+    }
+
+    @Test fun usbRestoreCancellationDiscardsItsDeadline() {
+        recovery.armAfterUsb({ eligible }, { true }, { 0L }) { rebuilds++ }
+        advance(10)
+        recovery.cancel()
+        advance(100)
+        assertEquals(0, rebuilds)
+    }
 }

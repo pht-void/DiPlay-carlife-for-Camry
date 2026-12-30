@@ -11,6 +11,8 @@ internal object CarLifeTiming {
     private var phone: String? = null
     private var recentPhone: String? = null
     private var recentUntil = 0L
+    var progress = 0L
+        private set
 
     fun detected(address: String) {
         ProjectionDiagnostics.record("CarLife", "stage=bluetooth_detected")
@@ -50,6 +52,7 @@ internal object CarLifeTiming {
 
     fun mark(stage: String) {
         val active = route ?: return
+        if (stage in setOf("bluetooth", "p2p_group", "phone_datagram", "attached")) progress++
         val event = "route=$active stage=$stage elapsedMs=" + (SystemClock.elapsedRealtime() - started)
         ProjectionDiagnostics.record("CarLife", event)
         Log.i("CarLifeTiming", event)

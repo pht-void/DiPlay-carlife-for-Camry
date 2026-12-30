@@ -130,6 +130,7 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     private var launching = false
     private var usbRequested = false
     private var releasing = false
+    private var directGroupRelease: CarLifeDirectGroupRelease? = null
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Application
 
@@ -180,6 +181,8 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
 
     fun cancelLaunch() {
         launchGeneration++
+        directGroupRelease?.cancel()
+        directGroupRelease = null
         releasing = false
         launching = false
         directUntil = 0L
@@ -192,9 +195,13 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
     fun switchToCarPlay(): Boolean = releaseTransport(stopServices = true)
 
     private fun releaseTransport(stopServices: Boolean, usbHandoff: Boolean = false): Boolean {
+        cancelLaunch()
+        return stopTransport(stopServices, usbHandoff)
+    }
+
+    private fun stopTransport(stopServices: Boolean, usbHandoff: Boolean): Boolean {
         if (!usbHandoff) CarLifeUsbHandoff.cancel()
         if (!::app.isInitialized) return true
-        cancelLaunch()
         CarLifeSession.usbHandoff = usbHandoff
         if (!CarLifeSession.releaseForCarPlay()) {
             CarLifeSession.usbHandoff = false
@@ -222,30 +229,68 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
         }.getOrDefault(true)
     }
 
-    fun releaseThen(wirelessChange: Boolean = false, usbHandoff: Boolean = false, failed: () -> Unit = {}, complete: () -> Unit) {
+    fun releaseThen(wirelessChange: Boolean = false, usbHandoff: Boolean = false,
+        rebuildDirect: Boolean = false, failed: () -> Unit = {}, complete: () -> Unit) {
         if (releasing && (usbHandoff || !CarLifeSession.usbHandoff)) return failed()
         if (wirelessChange && foreground) CarLifeSession.protectTransition()
+        val direct = CarLifeSession.currentTransport() == CarLifeTransport.WIFI_DIRECT ||
+            CarLifeSession.waitingWireless() == LifeWireless.DIRECT
+        val connectedDirect = direct && CarLifeSession.connected()
+        val expectedGroup = CarLifeDirectDatagram.groupIdentity()
+        cancelLaunch()
         val deadline = SystemClock.elapsedRealtime() + CarLifeUsbState.Stage.RELEASE.timeoutMs
-        if (!releaseTransport(stopServices = !wirelessChange && !usbHandoff, usbHandoff = usbHandoff)) return failed()
         releasing = true
         val token = launchGeneration
         var hotspotReleased = false
+        var groupReleased = !direct || !::app.isInitialized || !usbHandoff && !rebuildDirect
+        var transportStopped = false
+        fun failRelease() {
+            if (token != launchGeneration || !releasing) return
+            directGroupRelease?.cancel()
+            directGroupRelease = null
+            releasing = false
+            CarLifeSession.usbHandoff = false
+            failed()
+        }
         fun checkRelease() {
             if (token != launchGeneration || !releasing) return
             val remaining = deadline - SystemClock.elapsedRealtime()
-            if (hotspotReleased && !CarLifeDirect.releasingRadio() && CarLifeSession.idle()) {
+            if (transportStopped && groupReleased && hotspotReleased &&
+                !CarLifeDirect.releasingRadio() && CarLifeSession.idle()) {
+                directGroupRelease?.cancel()
+                directGroupRelease = null
                 releasing = false
                 if (!usbHandoff || CarLifeSession.usbHandoff) complete()
             } else if (remaining > 0) {
                 main.postDelayed(::checkRelease, minOf(remaining, 150L))
             } else {
-                releasing = false
-                CarLifeSession.usbHandoff = false
                 Log.w("CarLifeRuntime", "Transport release timed out")
-                failed()
+                failRelease()
             }
         }
-        PioneerCarLife.afterRelease { hotspotReleased = true }
+        fun stop() {
+            if (token != launchGeneration || !releasing) return
+            if (!stopTransport(stopServices = !wirelessChange && !usbHandoff, usbHandoff = usbHandoff)) {
+                return failRelease()
+            }
+            transportStopped = true
+            PioneerCarLife.afterRelease { if (token == launchGeneration) hotspotReleased = true }
+            directGroupRelease?.release { success ->
+                if (token != launchGeneration || !releasing) return@release
+                if (success) {
+                    groupReleased = true
+                    ProjectionDiagnostics.record("CarLife", "stage=p2p_released")
+                } else failRelease()
+            }
+        }
+        if (groupReleased) stop() else {
+            val cleanup = CarLifeDirectGroupRelease(app, main)
+            directGroupRelease = cleanup
+            cleanup.capture(connectedDirect, expectedGroup) { success ->
+                if (token != launchGeneration || !releasing) return@capture
+                if (success) stop() else failRelease()
+            }
+        }
         checkRelease()
     }
 
@@ -254,6 +299,23 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             !DiPlayPreferences.autoConnect(context) || CarLifeSession.connected() || !CarLifeSession.idle()) return
         ProjectionDiagnostics.record("usb", "restore=$mode")
         routeWireless(context, mode, automatic = true)
+        if (mode == LifeWireless.DIRECT) CarLifeSession.watchUsbDirectRestore(context.applicationContext)
+    }
+
+    fun rebuildDirectAfterUsb() {
+        if (!directRecoveryAllowed() || CarLifeSession.connected() &&
+            (!foreground || CarLifeVideoProgress.frames() > 0L) ||
+            CarLifeSession.manuallyDisconnected() || !DiPlayPreferences.autoConnect(app)) return
+        CarLifeTiming.mark("rebuild_usb_direct")
+        releaseThen(wirelessChange = true, rebuildDirect = true, failed = {
+            CarLifeSession.retainWirelessIfConnected()
+            ProjectionDiagnostics.record("usb", "restore_rebuild=release_failed")
+        }) {
+            if (DiPlayPreferences.autoConnect(app) &&
+                ProjectionMode.read(app) == ProjectionMode.CARLIFE) {
+                routeWireless(app, LifeWireless.DIRECT, automatic = true)
+            }
+        }
     }
 
     fun startSelected(context: Context, automatic: Boolean = true) {
@@ -424,6 +486,10 @@ internal object CarLifeLauncher : Application.ActivityLifecycleCallbacks {
             return
         }
         if (launching || !CarLifeSession.claim(requestedTransport)) return
+        val wirelessDebug = runCatching {
+            android.provider.Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0)
+        }.getOrDefault(-1)
+        ProjectionDiagnostics.record("CarLife", "route=$requestedTransport wirelessDebug=$wirelessDebug")
         CarLifeTiming.begin(requestedTransport, pioneerPhone)
         launching = true
         val ticket = ++launchGeneration

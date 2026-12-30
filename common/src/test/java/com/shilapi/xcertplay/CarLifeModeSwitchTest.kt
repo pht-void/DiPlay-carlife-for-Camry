@@ -5,6 +5,7 @@ import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.TextView
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -52,7 +53,9 @@ class CarLifeModeSwitchTest {
         try {
             CarLifeModeSwitch.attach(activity)
             CarLifeModeSwitch.attach(activity)
-            check(content.childCount == originalCount + 1)
+            check(content.childCount == originalCount + 2)
+            val status = content.getChildAt(originalCount + 1) as TextView
+            check(status.visibility == View.GONE)
             val button = content.getChildAt(originalCount) as Button
             check(button.visibility == View.VISIBLE && button.performClick())
             val request = shadowOf(activity).nextStartedActivity

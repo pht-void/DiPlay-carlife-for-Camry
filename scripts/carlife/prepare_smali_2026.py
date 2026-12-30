@@ -191,6 +191,12 @@ def fix_usb_session(root: Path) -> None:
 
     communicator = directory / "UsbAccessoryCommunicator.smali"
     text = communicator.read_text(encoding="utf-8")
+    # Only CarLifeUsbHandoff may hard-reset the selected node during its bounded retry.
+    text = replace_once(
+        text,
+        ".method public terminate()V\n    .registers 2\n\n    const/4 v0, 0x1",
+        ".method public terminate()V\n    .registers 2\n\n    const/4 v0, 0x0",
+    )
     reset = ".method private final resetUsbDevice()V"
     start = text.index(reset)
     body = text.index("\n", text.index("    .registers", start))
@@ -571,6 +577,23 @@ def route_projection(root: Path) -> None:
     page.write_text(source.replace(background, hook), encoding="utf-8")
 
 
+def route_video_progress(root: Path) -> None:
+    path = root / "f8/d.smali"
+    text = path.read_text(encoding="utf-8")
+    bridge = "Lcom/shilapi/xcertplay/CarLifeVideoProgress;"
+    hooks = {
+        "    iput-object v6, p0, Lf8/d;->c:Landroid/media/MediaCodec;":
+            f"    invoke-static {{v6}}, {bridge}->created(Ljava/lang/Object;)V",
+        "    invoke-virtual {v5, p2, v3}, Landroid/media/MediaCodec;->releaseOutputBuffer(IZ)V":
+            f"    invoke-static {{v5, v3}}, {bridge}->rendered(Ljava/lang/Object;Z)V",
+    }
+    for marker, hook in hooks.items():
+        if text.count(marker) != 1:
+            raise ValueError("Unexpected video decoder lifecycle")
+        text = text.replace(marker, marker + "\n" + hook)
+    path.write_text(text, encoding="utf-8")
+
+
 def route_audio(root: Path) -> None:
     bridge = "Lcom/shilapi/xcertplay/CarLifeAudio;"
 
@@ -709,6 +732,7 @@ def main() -> None:
         route_direct_bluetooth(root)
         route_direct_ble(root)
         route_projection(root)
+        route_video_progress(root)
         route_audio(root)
         route_navigation(root)
 

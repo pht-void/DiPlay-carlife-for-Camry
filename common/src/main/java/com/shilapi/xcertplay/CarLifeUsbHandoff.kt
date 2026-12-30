@@ -9,6 +9,8 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
+import android.os.SystemClock
 import android.widget.CheckBox
 import androidx.annotation.Keep
 import androidx.core.content.edit
@@ -34,6 +36,10 @@ internal class CarLifeUsbHandoff private constructor(
     private var confirmPair: String? = null
     private var confirmSession: Long? = null
     private var acceptedPair: String? = null
+    private var resetOnRetry = false
+    private var resetting = false
+    private val originalVendor = device.vendorId
+    private val originalProduct = device.productId
     private val pairs get() = app.getSharedPreferences("carlife_usb_pairs", Context.MODE_PRIVATE)
 
     private fun active(token: Long) = current === this && state.token == token
@@ -44,8 +50,10 @@ internal class CarLifeUsbHandoff private constructor(
         permission = null
         dialog?.dismiss()
         dialog = null
+        if (stage != Stage.ENUMERATE) resetting = false
         val token = state.enter(stage)
         record("stage=$stage")
+        CarLifeModeSwitch.refresh()
         if (stage.timeoutMs > 0 && stage != Stage.RELEASE) {
             timeout = Runnable { if (active(token)) expired() }.also { main.postDelayed(it, stage.timeoutMs) }
         }
@@ -223,6 +231,7 @@ internal class CarLifeUsbHandoff private constructor(
 
     private fun fail(reason: String, recoverable: Boolean = true) {
         record("failed=${state.stage} reason=$reason")
+        if (state.stage == Stage.HANDSHAKE || state.stage == Stage.CONNECTED) resetOnRetry = true
         if (state.stage == Stage.ENUMERATE && replacement != null && manager.live(device) == null) {
             detached = true
             return recover()
@@ -237,7 +246,7 @@ internal class CarLifeUsbHandoff private constructor(
                             val late = accessories()?.filterNot { it.deviceName in previousAccessories }?.singleOrNull()
                             if (late != null) device = late
                         }
-                        preflight()
+                        if (resetOnRetry) resetAccessory() else preflight()
                     }
                 } else preflight()
             }
@@ -253,13 +262,66 @@ internal class CarLifeUsbHandoff private constructor(
         }
     }
 
+    /** A hard reset belongs to the bounded retry, never to ordinary SDK close/terminate. */
+    private fun resetAccessory() {
+        resetOnRetry = false
+        val node = manager.live(device) ?: return fail("reset_device_absent")
+        val previous = runCatching { manager.deviceList.keys.toSet() }.getOrElse { return fail("list_failed") }
+        val token = enter(Stage.ENUMERATE)
+        resetting = true
+        worker.execute {
+            val reset = runCatching {
+                if (Build.VERSION.SDK_INT < 26 || !active(token) || !manager.hasPermission(node)) return@runCatching false
+                val connection = manager.openDevice(node) ?: return@runCatching false
+                try {
+                    record("reset=requested")
+                    UsbDeviceConnection::class.java.getMethod("resetDevice").invoke(connection) == true
+                } finally {
+                    connection.close()
+                }
+            }.getOrDefault(false)
+            main.post {
+                if (!active(token)) return@post
+                if (!reset) {
+                    resetting = false
+                    record("reset=unavailable")
+                    preflight()
+                } else pollReset(token, previous, SystemClock.elapsedRealtime() + 500L)
+            }
+        }
+    }
+
+    private fun replacementCandidate(node: UsbDevice) =
+        node.isCarLifeAccessory() || node.vendorId == originalVendor && node.productId == originalProduct
+
+    private fun pollReset(token: Long, previous: Set<String>, readyAt: Long) {
+        if (!active(token)) return
+        val nodes = runCatching { manager.deviceList.values.toList() }.getOrElse { return fail("list_failed") }
+        val next = nodes.singleOrNull { it.sameNode(device) } ?: nodes.singleOrNull {
+            it.deviceName !in previous && replacementCandidate(it) &&
+                CarLifeUsbMatcher.classify(it) == CarLifeUsbMatcher.Result.CARLIFE
+        }
+        if (next == null || SystemClock.elapsedRealtime() < readyAt) {
+            main.postDelayed({ pollReset(token, previous, readyAt) }, 150L)
+            return
+        }
+        removal?.let(main::removeCallbacks)
+        removal = null
+        device = next
+        replacement = null
+        detached = false
+        resetting = false
+        record("reset=ready")
+        preflight()
+    }
+
     private fun recover() {
         val token = enter(Stage.RECOVER)
         fun finish() {
             if (!active(token)) return
             CarLifeSession.usbHandoff = false
             enter(Stage.PAUSED)
-            if (detached && finishRemoval()) return
+            if (detached) finishRemoval()
             if (validMode() && CarLifeSession.idle() && DiPlayPreferences.autoConnect(app)) {
                 CarLifeLauncher.restoreWireless(app, originalMode ?: ProjectionMode.wireless(app))
             }
@@ -273,16 +335,16 @@ internal class CarLifeUsbHandoff private constructor(
         }, complete = ::finish)
     }
 
-    // A genuine replug can arrive while the old node is still within its detach grace period.
-    // Dispatch only after the old transport is released and the replacement is still enumerated.
-    private fun finishRemoval(): Boolean {
+    // A replacement inside the grace period cannot prove a new physical insertion. Keep its budget.
+    private fun finishRemoval() {
         val next = replacement?.let(manager::live)
+        if (next != null && replacementCandidate(next)) {
+            device = next
+            replacement = null
+            detached = false
+            return
+        }
         cancel()
-        if (next == null) return false
-        attach(app, next)
-        val attempt = current ?: return false
-        attempt.originalMode = originalMode
-        return true
     }
 
     private fun removed() {
@@ -294,8 +356,16 @@ internal class CarLifeUsbHandoff private constructor(
                 .getOrNull() ?: return@Runnable removed()
             if (present) {
                 replacement = null
-                if (state.stage == Stage.CONNECTED && !CarLifeSession.connected()) fail("usb_link_lost")
+                if ((state.stage == Stage.CONNECTED || state.stage == Stage.HANDSHAKE) &&
+                    !CarLifeSession.connected()) fail("usb_link_lost")
                 return@Runnable
+            }
+            val next = replacement?.let(manager::live)?.takeIf(::replacementCandidate)
+            if (state.ownsRoute && next != null) {
+                device = next
+                replacement = null
+                record("reenumerated=same_insertion")
+                return@Runnable fail("usb_node_replaced")
             }
             record("detached")
             detached = true
@@ -304,7 +374,8 @@ internal class CarLifeUsbHandoff private constructor(
                 state.ownsRoute -> recover()
                 else -> {
                     val pendingStartup = state.stage != Stage.PAUSED
-                    if (!finishRemoval() && pendingStartup && validMode() &&
+                    finishRemoval()
+                    if (pendingStartup && validMode() &&
                         !CarLifeSession.connected() && CarLifeSession.currentTransport() == null) {
                         CarLifeLauncher.startSelected(app)
                     }
@@ -322,12 +393,14 @@ internal class CarLifeUsbHandoff private constructor(
         fun ownsRoute() = current?.state?.ownsRoute == true
         fun paused() = current?.state?.stage == Stage.PAUSED
         fun handshaking() = current?.state?.stage == Stage.HANDSHAKE
+        fun stage() = current?.state?.stage
 
         fun attach(context: Context, node: UsbDevice, manual: Boolean = false): Boolean {
             val app = context.applicationContext as? Application ?: return false
             val manager = app.getSystemService(UsbManager::class.java) ?: return false
             val old = current
             if (old != null) {
+                if (old.resetting) return true
                 val expected = old.state.expectedAccessory(!old.device.isCarLifeAccessory() && node.isCarLifeAccessory())
                 if (!paused() || !manual && old.removal != null) {
                     if (!expected && !old.device.sameNode(node) &&
