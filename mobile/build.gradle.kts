@@ -11,16 +11,9 @@ plugins {
 // Source validation builds never bundle the private runtime identity, even on developer machines.
 // Normal local/release builds still require it; opt in explicitly only for source verification.
 val sourceOnlyBuild = providers.gradleProperty("diplaySourceOnly").map { it.toBooleanStrict() }.getOrElse(false)
-val requestedUpdateChannel = providers.gradleProperty("diplayUpdateChannel").orNull
-    ?: providers.environmentVariable("DIPLAY_UPDATE_CHANNEL").orNull
-require(requestedUpdateChannel == null || requestedUpdateChannel in setOf("stable", "beta")) {
-    "diplayUpdateChannel must be stable or beta"
-}
-fun updateChannelFor(buildType: String): String =
-    requestedUpdateChannel ?: if (buildType == "debug") "beta" else "stable"
 val carLifeRuntime = providers.gradleProperty("diplayCarLifeRuntime").orNull?.let(::file)
 
-val camryVersion = providers.gradleProperty("camryVersion").getOrElse("12.3")
+val camryVersion = providers.gradleProperty("camryVersion").getOrElse("12.4")
 require(camryVersion.matches(Regex("[0-9]+([.][0-9]+)+")))
 
 // Local builds bundle the project-local identity by default. Keep it outside Git.
@@ -40,7 +33,7 @@ android {
         applicationId = "com.gtmc.app.fengyunyx.b819"
         minSdk = 23
         targetSdk = 37
-        versionCode = 6013
+        versionCode = 6014
         versionName = "R$camryVersion"
         manifestPlaceholders["carlifeComponentsEnabled"] = (carLifeRuntime != null).toString()
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -62,11 +55,7 @@ android {
     if (!sourceOnlyBuild) sourceSets.getByName("main").assets.directories.add(localAuthenticationAssets.absolutePath)
 
     buildTypes {
-        debug {
-            manifestPlaceholders["updateChannel"] = updateChannelFor("debug")
-        }
         release {
-            manifestPlaceholders["updateChannel"] = updateChannelFor("release")
             optimization {
                 enable = false
             }

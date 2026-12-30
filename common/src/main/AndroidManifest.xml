@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Feedback chooses an upload route without binding the CarPlay process. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- PhoneBluetoothReceiver reads bonded-device metadata after its runtime permission check. -->
@@ -14,18 +13,12 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- Optional, user-authorized installation of a released update APK. -->
+    <!-- Local maintenance can open the system installer for a manually supplied APK. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Pulled in by the Umeng AAR and withdrawn again. AD_ID and the MSA permission advertise an
-         advertising identifier this app never reads, and U-APM's leak monitor lives in a second
-         process, which is the last thing a Camry head unit has spare. Remove this block plus the
-         service below to take the memory-leak monitor back. -->
-    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
-    <uses-permission android:name="freemme.permission.msa" tools:node="remove" />
     <!-- Optional: diagnostic reports in the visible Downloads/DiPlay folder on Android 9.
          Android 10+ needs no permission for this, so it is never requested there. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
@@ -50,10 +43,6 @@
         </intent>
     </queries>
     <application>
-        <service
-            android:name="com.efs.sdk.memleaksdk.monitor.UMonitorService"
-            tools:node="remove"
-            tools:ignore="MissingClass" />
         <provider
             android:name="com.shilapi.xcertplay.CrashRecordInstaller"
             android:authorities="${applicationId}.crash-record"
@@ -66,15 +55,6 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/diagnostic_report_paths" />
-        </provider>
-        <provider
-            android:name="com.shilapi.xcertplay.update.UpdateApkProvider"
-            android:authorities="${applicationId}.update-apks"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/update_apk_paths" />
         </provider>
         <activity android:name="com.shilapi.xcertplay.DiPlayLauncherActivity"
             android:taskAffinity="${applicationId}.launcher"
@@ -93,23 +73,6 @@
             android:theme="@style/Theme.Xcertplay">
 
         </activity>
-        <activity
-            android:name="com.shilapi.xcertplay.feedback.FeedbackActivity"
-            android:exported="false"
-            android:resizeableActivity="true"
-            android:windowSoftInputMode="adjustPan|stateAlwaysHidden"
-            android:theme="@style/Theme.Xcertplay" />
-        <activity
-            android:name="com.shilapi.xcertplay.feedback.FeedbackDescriptionActivity"
-            android:exported="false"
-            android:resizeableActivity="true"
-            android:windowSoftInputMode="adjustResize|stateVisible"
-            android:theme="@style/Theme.Xcertplay" />
-        <activity
-            android:name="com.shilapi.xcertplay.feedback.FeedbackRecordsActivity"
-            android:exported="false"
-            android:resizeableActivity="true"
-            android:theme="@style/Theme.Xcertplay" />
         <service android:name="com.shilapi.xcertplay.DiPlaySessionService"
             android:exported="false" android:foregroundServiceType="connectedDevice|microphone|location" />
 

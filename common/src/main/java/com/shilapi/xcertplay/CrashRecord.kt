@@ -113,9 +113,7 @@ class CrashRecordInstaller : ContentProvider() {
     override fun onCreate(): Boolean {
         context?.let {
             CrashRecord.install(it)
-            // Process start is where Umeng expects its pre-consent preInit; collection still waits for
-            // the disclaimer gate in Analytics.startIfAllowed.
-            com.shilapi.xcertplay.analytics.Analytics.preInit(it)
+            LegacyOnlineWorkCleanup.cancel(it)
         }
         return true
     }

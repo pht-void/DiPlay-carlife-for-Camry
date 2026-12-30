@@ -44,7 +44,6 @@ import androidx.appcompat.widget.AppCompatEditText
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.doOnLayout
@@ -96,30 +95,7 @@ import com.shilapi.xcertplay.setup.DiLinkGeneration
 import com.shilapi.xcertplay.setup.SetupGuide
 import com.shilapi.xcertplay.transport.EvChargingConnectors
 import com.shilapi.xcertplay.transport.UsbSessionDiagnostics
-import com.shilapi.xcertplay.update.BackgroundUpdateScheduler
-import com.shilapi.xcertplay.update.BuildIntegrity
-import com.shilapi.xcertplay.update.UpdateApkExport
-import com.shilapi.xcertplay.update.UpdateAvailability
-import com.shilapi.xcertplay.update.UpdateCatalog
-import com.shilapi.xcertplay.update.UpdateChannel
-import com.shilapi.xcertplay.update.UpdateChannelStore
-import com.shilapi.xcertplay.update.UpdateChecksums
-import com.shilapi.xcertplay.update.UpdateClient
-import com.shilapi.xcertplay.update.UpdateDownloadCache
-import com.shilapi.xcertplay.update.UpdateMaintenance
-import com.shilapi.xcertplay.update.UpdateLookupResult
-import com.shilapi.xcertplay.update.UpdateRelease
-import com.shilapi.xcertplay.update.UpdateReleaseLookup
-import com.shilapi.xcertplay.update.UpdateSecurityMock
-import com.shilapi.xcertplay.update.UpdateSecurityNotice
-import com.shilapi.xcertplay.update.UpdateSecurityNoticeStore
-import com.shilapi.xcertplay.update.StableClientId
-import com.shilapi.xcertplay.feedback.FeedbackActivity
-import com.shilapi.xcertplay.feedback.FeedbackOutbox
-import com.shilapi.xcertplay.feedback.FeedbackRecordsActivity
-import com.shilapi.xcertplay.feedback.FeedbackScheduler
 import java.io.File
-import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -233,7 +209,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var initialLaunch = true
     private var forwardingToProjection = false
     private var disclaimerAcknowledged = false
-    private var updateSecurityNoticeDialog: AlertDialog? = null
     private var notificationTransport = true
     private var notificationAnalyticsSource = "manual"
     private var exportInProgress = false
@@ -248,8 +223,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var toneStop: Runnable? = null
     private var exportButton: Button? = null
     private var projectionExportButton: Button? = null
-    private val feedbackBadges = mutableListOf<TextView>()
-    private var feedbackSummary: TextView? = null
     private var rootScroll: ScrollView? = null
     private var settingsRailScroll: ScrollView? = null
     private var reconnectBar: View? = null
@@ -269,7 +242,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var pendingRailScrollY: Int? = null
     private var pendingRailFocus = false
     private var bydVehicleAdvancedExpanded = false
-    private var analyticsDetailsExpanded = false
     private var adbAccessState: BydAdbAccess.State? = null
     private var adbCheckInProgress = false
     private var adbCheckMayAsk = false
@@ -279,23 +251,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var vehicleProbeOutcome: BydVehicleProbeOutcome? = null
     private var adbCheckGeneration = 0
     private var adbStatus: TextView? = null
-    private var availableUpdate: UpdateRelease? = null
-    private var updateSavedPath: String? = null
-    private var updateSavedUri: Uri? = null
-    /** Runs the check of the public update copy; tests run it inline. */
-    internal var updateInstallWorker: (Runnable) -> Unit = { Thread(it, "diplay-update-install").start() }
-    internal var updateCheckWorker: (Runnable) -> Unit = { Thread(it, "diplay-update-check").start() }
-    @Volatile private var updateStage = UpdateStage.IDLE
     @Volatile private var backupServer: SettingsBackupServer? = null
     @Volatile private var backupEndpoint: SettingsBackupEndpoint? = null
     /** The Settings category that opened the phone page, and the one to go back to. */
     private var backupOpenedFrom = SettingsCategory.ABOUT
     @Volatile private var backupSummary: String? = null
-    @Volatile private var updateGeneration = 0
-    @Volatile private var updateProgress: Int? = null
-    private var updateRelease: UpdateRelease? = null
-    private var updateFile: File? = null
-    private var updateMessage: String? = null
     private var carButtonCard: LinearLayout? = null
     private var bydAdbControls: LinearLayout? = null
     private var adbSwitchChangePending = false
@@ -424,7 +384,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             finish()
             return
         }
-        UpdateMaintenance.schedule(applicationContext, installedVersionCode())
+        LegacyOnlineWorkCleanup.cancel(applicationContext)
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this,
             "UI_ROUTE home create action=${intent.action} page=${intent.getStringExtra("page")} session=${CarPlayBackgroundSession.hasSession()} host=${CarPlayBackgroundSession.hasHost()}")
         PioneerDebugIntegration.ensure(this)
@@ -451,12 +411,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             forwardingToProjection = true
             openProjection(); finish(); return
         }
-        scheduleBackgroundUpdateChecks()
-        availableUpdate = UpdateAvailability.available(
-            this,
-            installedVersionCode(),
-            UpdateChannelStore.load(this),
-        )
         enforceInterfaceSize()
         refreshAppearance()
         rememberLaunchAppearance()
@@ -476,7 +430,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         pendingCarHotspotSetup = savedInstanceState?.getBoolean("pending_car_hotspot") ?: false
         bydVehicleAdvancedExpanded = savedInstanceState?.getBoolean("byd_vehicle_advanced") ?: false
-        analyticsDetailsExpanded = savedInstanceState?.getBoolean("analytics_details_expanded") ?: false
         settingsCategory = savedInstanceState?.getString("settings_category")
             ?.let { runCatching { SettingsCategory.valueOf(it) }.getOrNull() }
             ?: SettingsCategory.OVERVIEW
@@ -495,10 +448,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         if (requestedPage == "update") {
             page = "settings"
             settingsCategory = SettingsCategory.ABOUT
-            availableUpdate?.let {
-                updateRelease = it
-                updateStage = UpdateStage.AVAILABLE
-            }
         }
         render()
         scheduleAutomaticVehicleValidation()
@@ -548,11 +497,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         if (requestedPage == "update") {
             page = "settings"
             settingsCategory = SettingsCategory.ABOUT
-            refreshAvailableUpdate()
-            availableUpdate?.let {
-                updateRelease = it
-                updateStage = UpdateStage.AVAILABLE
-            }
         }
         render()
         automaticVehicleValidationStarted = false
@@ -798,33 +742,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         dialog.setOnDismissListener {
             officialSourceNoticeDialog = null
-            handler.post { showPendingUpdateSecurityNoticeIfNeeded() }
         }
-        dialog.show()
-    }
-
-    private fun showPendingUpdateSecurityNoticeIfNeeded() {
-        if (officialSourceNoticeDialog?.isShowing == true ||
-            updateSecurityNoticeDialog?.isShowing == true) return
-        val notice = UpdateSecurityNoticeStore.takePending(this) ?: return
-        showUpdateSecurityNotice(notice)
-    }
-
-    private fun showUpdateSecurityNotice(notice: UpdateSecurityNotice) {
-        if (officialSourceNoticeDialog?.isShowing == true ||
-            updateSecurityNoticeDialog?.isShowing == true) return
-        val versionCode = installedVersionCode()
-        if (!UpdateSecurityNoticeStore.shouldShow(this, notice, versionCode)) return
-        UpdateSecurityNoticeStore.markShown(this, notice, versionCode)
-
-        val builder = appDialogBuilder()
-            .setTitle(notice.title)
-            .setMessage(notice.message)
-            .setCancelable(notice.dismissible)
-            .setPositiveButton(getString(R.string.update_security_ack)) { dialog, _ -> dialog.dismiss() }
-        val dialog = builder.create()
-        updateSecurityNoticeDialog = dialog
-        dialog.setOnDismissListener { updateSecurityNoticeDialog = null }
         dialog.show()
     }
 
@@ -835,7 +753,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         connectionSettingsReturnCategory?.let { outState.putString("connection_settings_return_category", it.name) }
         outState.putBoolean("pending_car_hotspot", pendingCarHotspotSetup)
         outState.putBoolean("byd_vehicle_advanced", bydVehicleAdvancedExpanded)
-        outState.putBoolean("analytics_details_expanded", analyticsDetailsExpanded)
         outState.putInt("setup_step", setupStep)
         outState.putBoolean("setup_from_settings", setupFromSettings)
         super.onSaveInstanceState(outState)
@@ -970,8 +887,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 }
             }
         }
-        FeedbackScheduler.schedule(this)
-        refreshFeedbackBadges()
     }
     private var phoneScan: Thread? = null
     private var phoneHomeActive = false
@@ -1263,8 +1178,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         readinessCard = null
         exportButton = null
         projectionExportButton = null
-        feedbackBadges.clear()
-        feedbackSummary = null
         bydAdbControls = null
         adbSwitches.clear()
         adbStatus = null
@@ -1340,13 +1253,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         ViewCompat.requestApplyInsets(root)
         renderedPage = page
         renderedSettingsCategory = settingsCategory.takeIf { page == "settings" }
-        if (!appearanceOnly) {
-            root.post {
-                showPendingUpdateSecurityNoticeIfNeeded()
-            }
-        }
         refreshStatus()
-        refreshFeedbackBadges()
         focusSnapshot?.let { snapshot ->
             root.doOnLayout {
                 descendants(root).firstOrNull { candidate ->
@@ -1619,34 +1526,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         right.addView(label(getString(R.string.home_build_basis, UPSTREAM_DIPLAY_VERSION), 10, MUTED).apply {
             setPadding(0, dp(2), 0, 0)
         })
-        availableUpdate?.let { release ->
-            val message = getString(
-                if (UpdateChannelStore.load(this) == UpdateChannel.BETA) R.string.update_available_home_beta
-                else R.string.update_available_home,
-                release.tagName,
-            )
-            val tint = { alpha: Int -> (WARNING and 0x00FFFFFF) or (alpha shl 24) }
-            val chip = GradientDrawable().apply {
-                setColor(tint(0x26))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), tint(0x80))
-            }
-            right.addView(label(message, 14, WARNING, true).apply {
-                gravity = Gravity.CENTER
-                minHeight = dp(60)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                isClickable = true
-                isFocusable = true
-                contentDescription = message
-                background = RippleDrawable(
-                    ColorStateList.valueOf(RIPPLE),
-                    chip,
-                    GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(16).toFloat() },
-                )
-                foreground = focusRing(radiusDp = 16)
-                setOnClickListener { openAvailableUpdate(release) }
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        }
         if (compact && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
             val compactRight = column().apply {
                 addView(space(8))
@@ -1754,9 +1633,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             addView(label(title, 16, if (selected) ACCENT else TEXT, true,
                 centreGlyphs = usesChineseGlyphAlignment(androidx.core.os.ConfigurationCompat.getLocales(resources.configuration)[0]!!.language, title)),
                 LinearLayout.LayoutParams(0, -1, 1f))
-            if (category == SettingsCategory.DIAGNOSTICS) {
-                addView(feedbackBadge(), LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(8) })
-            }
             setOnClickListener {
                 openSettingsCategory(category)
             }
@@ -1981,46 +1857,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 addView(label(settingsCategoryTitle(category), 17, if (warning) WARNING else TEXT, true))
                 addView(label(summary, 13, MUTED).apply { setPadding(0, dp(3), 0, 0) })
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            if (category == SettingsCategory.DIAGNOSTICS) {
-                addView(feedbackBadge(), LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(8) })
-            }
         })
         setOnClickListener { openSettingsCategory(category) }
-    }
-
-    private fun feedbackBadge() = TextView(this).apply {
-        gravity = Gravity.CENTER
-        textSize = 11f
-        setTextColor(ON_ACCENT)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(ACCENT)
-            cornerRadius = dp(11).toFloat()
-        }
-        visibility = View.GONE
-        feedbackBadges += this
-    }
-
-    private fun refreshFeedbackBadges() {
-        val count = runCatching { FeedbackOutbox.pendingCount(this) }.getOrDefault(0)
-        val text = if (count > 99) "99+" else count.toString()
-        feedbackBadges.forEach { badge ->
-            badge.text = text
-            badge.contentDescription = getString(R.string.feedback_pending_count, count)
-            badge.visibility = if (count > 0) View.VISIBLE else View.GONE
-        }
-        feedbackSummary?.apply {
-            this.text = if (count > 0) getString(R.string.feedback_pending_count, count) else ""
-            visibility = if (count > 0) View.VISIBLE else View.GONE
-        }
-    }
-
-    private fun openFeedback() {
-        startActivity(FeedbackActivity.intent(this))
-    }
-
-    private fun openFeedbackRecords() {
-        startActivity(FeedbackRecordsActivity.intent(this))
     }
 
     private fun settingsPageTitle(content: LinearLayout, title: String, subtitle: String) {
@@ -2088,34 +1926,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private fun diagnosticsSettings(content: LinearLayout) {
         settingsPageTitle(content, getString(R.string.diagnostics), getString(R.string.settings_diagnostics_summary))
         renderSections(content, SettingsInformationArchitecture.sectionsByCategory.getValue(SettingsCategory.DIAGNOSTICS))
-    }
-
-    // Only present when the SDK was compiled in: with -Pdiplay.analytics=none there is nothing to switch
-    // off, and offering a switch that cannot do anything would be a lie.
-    private fun analyticsSettings(card: LinearLayout) {
-        val analytics = com.shilapi.xcertplay.analytics.Analytics
-        if (!analytics.isBundled) return
-        val enabled = analytics.isAllowed(this)
-        toggle(card, getString(R.string.settings_analytics_title), getString(R.string.settings_analytics_summary), enabled) { on ->
-            analytics.setEnabled(this, on)
-            if (!on) Toast.makeText(this, R.string.settings_analytics_disabled_note, Toast.LENGTH_LONG).show()
-        }
-        if (!enabled) {
-            card.addView(label(getString(R.string.settings_analytics_disabled_note), 13, MUTED).apply { setPadding(0, dp(6), 0, 0) })
-        }
-        val detailsLabel = if (analyticsDetailsExpanded) {
-            R.string.settings_analytics_hide_details
-        } else {
-            R.string.settings_analytics_show_details
-        }
-        card.addView(button(getString(detailsLabel), false) {
-            analyticsDetailsExpanded = !analyticsDetailsExpanded
-            render()
-        }, matchButton(10, 52))
-        if (analyticsDetailsExpanded) {
-            card.addView(label(getString(R.string.settings_analytics_sent), 13, MUTED).apply { setPadding(0, dp(8), 0, 0) })
-            card.addView(label(getString(R.string.settings_analytics_not_sent), 13, MUTED).apply { setPadding(0, dp(4), 0, 0) })
-        }
     }
 
     internal data class SettingsSearchResult(val title: String, val category: SettingsCategory)
@@ -2604,18 +2414,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         filteredSection(content, SettingsSection.DIAGNOSTICS,
             getString(R.string.diagnostics), R.drawable.ic_dp_diagnostics) { card ->
-            card.addView(button(getString(R.string.feedback_send), true) { openFeedback() }, matchButton(0, 60))
-            card.addView(label(getString(R.string.feedback_network_requirement), 14, MUTED).apply {
-                setPadding(0, dp(6), 0, dp(10))
-            })
-            val summary = label("", 14, ACCENT).apply {
-                isClickable = true
-                setOnClickListener { openFeedbackRecords() }
-                setPadding(0, 0, 0, dp(8))
-            }
-            feedbackSummary = summary
-            card.addView(summary)
-            card.addView(button(getString(R.string.feedback_records_title), false) { openFeedbackRecords() }, matchButton(6, 56))
             projectionExportButton = button(getString(R.string.settings_export_projection_log), false) {
                 saveReportToDownloads(projectionOnly = true)
             }.apply { isEnabled = !exportInProgress }
@@ -2633,7 +2431,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             card.addView(label(destination + getString(R.string.nothing_is_sent_automatically_protocol_payloads_and_creden), 14, MUTED).apply { setPadding(0, dp(12), 0, 0) })
             toggle(card, getString(R.string.settings_fps_counter), getString(R.string.settings_fps_counter_description),
                 AirPlayPersistence.loadFpsCounter(this)) { AirPlayPersistence.saveFpsCounter(this, it) }
-            analyticsSettings(card)
 
         }
         filteredSection(content, SettingsSection.AUTOMATIC_CONNECTION,
@@ -3353,10 +3150,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         settingsPageTitle(content, getString(R.string.about_diplay), getString(R.string.carplay_at_home_in_your_car))
         section(content, version()) { card ->
             card.addView(label(getString(R.string.an_independent_carplay_receiver_for_android_head_units_wir), 17, TEXT))
-            card.addView(updateRow())
-            toggle(card, getString(R.string.settings_background_update_checks),
-                getString(R.string.settings_background_update_checks_description),
-                UpdateAvailability.backgroundChecksEnabled(this)) { UpdateAvailability.saveBackgroundChecksEnabled(this, it) }
             toggle(card, getString(R.string.settings_show_free_safety_notice),
                 getString(R.string.settings_show_free_safety_notice_description),
                 AirPlayPersistence.loadShowFreeSafetyNotice(this)) { enabled ->
@@ -3373,7 +3166,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
     }
 
-    private enum class UpdateStage { IDLE, CHECKING, AVAILABLE, DOWNLOADING, VERIFYING, READY, FAILED }
 
     private fun openBackup(from: SettingsCategory = SettingsCategory.ABOUT) {
         backupOpenedFrom = from
@@ -3484,377 +3276,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun backupPageHtml(): ByteArray = assets.open("settings-backup.html").use { it.readBytes() }
-
-    private fun updateRow(): View {
-        val container = column().apply { setPadding(0, dp(12), 0, 0) }
-        updateChannelControl(container)
-        if (UpdateChannelStore.load(this) == UpdateChannel.BETA) {
-            container.addView(label(getString(R.string.settings_update_beta_warning), 14, MUTED).apply {
-                setPadding(0, 0, 0, dp(8))
-            })
-        }
-        container.addView(label(getString(R.string.settings_update_flavor_note), 14, MUTED).apply {
-            setPadding(0, 0, 0, dp(8))
-        })
-        updateRelease?.let { release ->
-            container.addView(button(getString(R.string.settings_update_notes_open), false) {
-                showUpdateNotesDialog(release)
-            }, matchButton(10, 54))
-        }
-        updateMessage?.let { container.addView(label(it, 14, MUTED)) }
-        when (updateStage) {
-            UpdateStage.IDLE, UpdateStage.FAILED ->
-                container.addView(button(getString(R.string.update_check), false) { checkForUpdates() },
-                    matchButton(if (updateMessage == null) 0 else 10, 60))
-            UpdateStage.CHECKING -> container.addView(label(getString(R.string.update_checking), 14, MUTED))
-            UpdateStage.AVAILABLE -> container.addView(
-                button(getString(R.string.update_download, updateRelease?.tagName.orEmpty()), true) { downloadUpdate() },
-                matchButton(10, 60))
-            UpdateStage.DOWNLOADING -> container.addView(label(getString(R.string.update_downloading, updateProgress ?: 0), 14, MUTED))
-            UpdateStage.VERIFYING -> container.addView(label(getString(R.string.update_verifying), 14, MUTED))
-            UpdateStage.READY -> {
-                container.addView(
-                    button(getString(R.string.update_install, updateRelease?.tagName.orEmpty()), true) { installUpdate() },
-                    matchButton(10, 60))
-                updateSavedPath?.let { container.addView(label(getString(R.string.update_saved_to, it), 13, MUTED).apply { setPadding(0, dp(10), 0, 0) }) }
-            }
-        }
-        val clientId = StableClientId.get(this)
-        container.addView(
-            label(
-                clientId?.let { getString(R.string.settings_update_client_id, it) }
-                    ?: getString(R.string.settings_update_client_id_unavailable),
-                13,
-                MUTED,
-            ).apply { setPadding(0, dp(12), 0, 0) },
-        )
-        return container
-    }
-
-    /** Long release notes belong in a dialog, not in the settings page flow. */
-    private fun showUpdateNotesDialog(release: UpdateRelease) {
-        val body = column().apply { setPadding(dp(24), dp(12), dp(24), dp(12)) }
-        body.addView(label(
-            release.releaseNotes?.takeIf { it.isNotBlank() } ?: getString(R.string.settings_update_notes_empty),
-            15, TEXT,
-        ).apply {
-            setTextIsSelectable(true)
-            setLineSpacing(dp(4).toFloat(), 1f)
-        })
-        val scroll = ScrollView(appDialogContext()).apply {
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(body, FrameLayout.LayoutParams(-1, -2))
-        }
-        val content = FrameLayout(appDialogContext()).apply {
-            addView(scroll, FrameLayout.LayoutParams(-1, dp(240)))
-        }
-        appDialogBuilder()
-            .setTitle(getString(R.string.settings_update_notes_title))
-            .setView(content)
-            .setPositiveButton(getString(R.string.close), null)
-            .show()
-    }
-
-    private fun updateChannelControl(parent: LinearLayout) {
-        val channels = UpdateChannel.entries
-        val current = UpdateChannelStore.load(this)
-        val labels = channels.map { getString(it.labelRes) }
-        val busy = updateStage == UpdateStage.DOWNLOADING || updateStage == UpdateStage.VERIFYING
-        val title = getString(R.string.settings_update_channel)
-        val control = button("$title · ${labels[current.ordinal]}", false) {}
-        control.isEnabled = !busy
-        control.setOnClickListener {
-            if (busy) return@setOnClickListener
-            var pending = channels.indexOf(current)
-            appDialogBuilder()
-                .setTitle(title)
-                .setSingleChoiceItems(labels.toTypedArray(), pending) { _, index -> pending = index }
-                .setPositiveButton(getString(R.string.save)) { _, _ ->
-                    val selected = channels[pending]
-                    if (selected != UpdateChannelStore.load(this)) switchUpdateChannel(selected)
-                }
-                .setNegativeButton(getString(R.string.cancel), null)
-                .show()
-        }
-        parent.addView(control, matchButton(0, 60))
-        if (busy) {
-            parent.addView(label(getString(R.string.settings_update_channel_busy), 13, MUTED).apply {
-                setPadding(0, dp(8), 0, 0)
-            })
-        }
-        parent.addView(space(12))
-    }
-
-    private fun switchUpdateChannel(channel: UpdateChannel) {
-        val hasDownloadedUpdate = updateFile != null || updateStage == UpdateStage.READY ||
-            updateSavedUri != null || updateSavedPath != null
-        if (hasDownloadedUpdate) {
-            appDialogBuilder()
-                .setTitle(getString(R.string.update_channel_switch_title))
-                .setMessage(getString(R.string.update_channel_switch_discard))
-                .setPositiveButton(getString(R.string.update_channel_switch_confirm)) { _, _ ->
-                    applyUpdateChannel(channel)
-                }
-                .setNegativeButton(getString(R.string.cancel), null)
-                .show()
-            return
-        }
-        applyUpdateChannel(channel)
-    }
-
-    private fun applyUpdateChannel(channel: UpdateChannel) {
-        discardDownloadedUpdate()
-        UpdateChannelStore.save(this, channel)
-        updateGeneration += 1
-        availableUpdate = null
-        updateRelease = null
-        updateMessage = null
-        updateProgress = null
-        updateStage = UpdateStage.IDLE
-        UpdateAvailability.resetForChannelChange(this)
-        checkForUpdates()
-    }
-
-    private fun discardDownloadedUpdate() {
-        updateFile?.parentFile?.let { UpdateDownloadCache.release(it, delete = true) }
-        updateFile = null
-        updateSavedUri?.let { uri -> runCatching { contentResolver.delete(uri, null, null) } }
-        updateSavedPath?.let { path -> runCatching { File(path).takeIf { it.isAbsolute }?.delete() } }
-        updateSavedUri = null
-        updateSavedPath = null
-    }
-
-    private fun checkForUpdates() {
-        updateStage = UpdateStage.CHECKING
-        updateMessage = null
-        val generation = ++updateGeneration
-        val channel = UpdateChannelStore.load(this)
-        render()
-        updateCheckWorker(Runnable {
-            val outcome = runCatching { latestRelease(channel) }
-            runOnUiThread {
-                if (generation != updateGeneration || isFinishing || isDestroyed) return@runOnUiThread
-                outcome.fold(
-                    { result ->
-                        UpdateAvailability.recordAttempt(this, System.currentTimeMillis())
-                        when (result) {
-                            is UpdateLookupResult.Available -> {
-                                availableUpdate = result.release
-                                UpdateAvailability.save(this, result.release, channel)
-                                updateRelease = result.release
-                                updateStage = UpdateStage.AVAILABLE
-                            }
-                            is UpdateLookupResult.UpToDate -> {
-                                availableUpdate = null
-                                updateRelease = null
-                                UpdateAvailability.clear(this)
-                                updateMessage = getString(R.string.update_up_to_date, version())
-                                updateStage = UpdateStage.IDLE
-                            }
-                            is UpdateLookupResult.ChannelUnavailable -> {
-                                availableUpdate = null
-                                updateRelease = null
-                                UpdateAvailability.clear(this)
-                                updateMessage = getString(R.string.update_channel_unavailable)
-                                updateStage = UpdateStage.IDLE
-                            }
-                            is UpdateLookupResult.Blocked -> {
-                                availableUpdate = null
-                                updateRelease = null
-                                updateFile = null
-                                UpdateAvailability.clear(this)
-                                updateMessage = result.securityNotice?.message
-                                    ?: getString(R.string.update_security_blocked)
-                                updateStage = UpdateStage.IDLE
-                            }
-                        }
-                        render()
-                        result.securityNotice?.let { showUpdateSecurityNotice(it) }
-                    },
-                    { failure ->
-                        Log.w("DiPlay-Update", "update check failed", failure)
-                        updateMessage = failure.message ?: getString(R.string.update_failed)
-                        updateStage = UpdateStage.FAILED
-                        render()
-                    },
-                )
-            }
-        })
-    }
-
-    private fun latestRelease(channel: UpdateChannel): UpdateLookupResult {
-        val securityEvidence = BuildIntegrity.evidence(this)
-        Log.i(
-            "DiPlay-Update",
-            "security evidence trust=${securityEvidence.trust.wireName} reasons=${securityEvidence.reasons}",
-        )
-        return UpdateReleaseLookup.latest(
-            installedVersionCode(),
-            userAgent(),
-            channel,
-            clientId = checkNotNull(StableClientId.get(this)) { "Update client ID unavailable" },
-            securityEvidence = securityEvidence,
-            mockResponse = { UpdateSecurityMock.response(this) },
-        )
-    }
-
-    private fun refreshAvailableUpdate() {
-        availableUpdate = UpdateAvailability.available(
-            this,
-            installedVersionCode(),
-            UpdateChannelStore.load(this),
-        )
-    }
-
-    private fun openAvailableUpdate(release: UpdateRelease) {
-        updateRelease = release
-        updateMessage = null
-        updateStage = UpdateStage.AVAILABLE
-        page = "settings"
-        settingsCategory = SettingsCategory.ABOUT
-        render()
-    }
-
-    private fun scheduleBackgroundUpdateChecks() {
-        runCatching { BackgroundUpdateScheduler.schedule(applicationContext) }
-            .onFailure { Log.i("DiPlay-Update", "background update scheduling unavailable", it) }
-    }
-
-    private fun downloadUpdate() {
-        if (updateRelease == null) return
-        lateinit var release: UpdateRelease
-        updateStage = UpdateStage.DOWNLOADING
-        updateSavedPath = null
-        updateSavedUri = null
-        updateProgress = null
-        updateMessage = null
-        val generation = ++updateGeneration
-        val channel = UpdateChannelStore.load(this)
-        render()
-        Thread({
-            // Each attempt owns its files, including across activity recreation.
-            val directory = UpdateDownloadCache.begin(this)
-            val outcome = runCatching {
-                // The cached release can be a day old. Download the newest one.
-                release = when (val latest = latestRelease(channel)) {
-                    is UpdateLookupResult.Available -> latest.release
-                    is UpdateLookupResult.UpToDate -> throw IOException(getString(R.string.update_up_to_date))
-                    is UpdateLookupResult.ChannelUnavailable ->
-                        throw IOException(getString(R.string.update_channel_unavailable))
-                    is UpdateLookupResult.Blocked -> {
-                        latest.securityNotice?.let { notice ->
-                            if (UpdateSecurityNoticeStore.shouldShow(this, notice, installedVersionCode())) {
-                                UpdateSecurityNoticeStore.savePending(this, notice)
-                            }
-                        }
-                        throw IOException(
-                            latest.securityNotice?.message ?: getString(R.string.update_security_blocked),
-                        )
-                    }
-                }
-                val checksumsFile = File(directory, UpdateCatalog.CHECKSUMS_FILE)
-                UpdateClient.download(release.checksumsUrl, checksumsFile) { _, _ -> }
-                val apkFile = File(directory, release.apkName)
-                UpdateClient.download(release.apkUrl, apkFile) { written, total ->
-                    val percent = total?.takeIf { it > 0 }?.let { (written * 100 / it).toInt() } ?: return@download
-                    if (percent != updateProgress) {
-                        updateProgress = percent
-                        refreshUpdateUi(generation)
-                    }
-                }
-                updateStage = UpdateStage.VERIFYING
-                refreshUpdateUi(generation)
-                val expected = UpdateChecksums.parse(checksumsFile.readText())
-                val actual = UpdateChecksums.sha256Hex(apkFile)
-                if (!UpdateChecksums.matches(expected, release.apkName, actual)) {
-                    throw IOException("Checksum mismatch for ${release.apkName}")
-                }
-                apkFile
-            }.onFailure { UpdateDownloadCache.release(directory, delete = true) }
-            val saved = outcome.getOrNull()?.let { UpdateApkExport.copy(applicationContext, it) }
-            runOnUiThread {
-                if (generation != updateGeneration || isFinishing || isDestroyed) {
-                    UpdateDownloadCache.release(directory, delete = true)
-                    return@runOnUiThread
-                }
-                outcome.fold(
-                    { file ->
-                        UpdateDownloadCache.retain(directory)
-                        updateRelease = release
-                        updateFile = file
-                        updateSavedPath = saved?.path
-                        updateSavedUri = saved?.uri
-                        updateStage = UpdateStage.READY
-                        render()
-                    },
-                    { failure ->
-                        Log.w("DiPlay-Update", "update download failed", failure)
-                        updateMessage = failure.message ?: getString(R.string.update_failed)
-                        updateStage = UpdateStage.FAILED
-                        render()
-                        showPendingUpdateSecurityNoticeIfNeeded()
-                    },
-                )
-            }
-        }, "diplay-update-download").start()
-    }
-
-    private fun installUpdate() {
-        // No unknown-sources pre-check: some head units answer its settings page with "Not supported yet".
-        // The chosen installer asks for that permission itself.
-        installApk(updateFile ?: return)
-    }
-
-    private fun installApk(file: File) {
-        // The public copy lets file managers such as MT Manager open the APK. The private provider URI is the fallback,
-        // including when the driver deleted the public copy.
-        // The public copy is outside the app's control, so it must still match the verified file. Hashing two
-        // APKs takes seconds on a slow head unit, so it runs off the main thread.
-        val savedUri = updateSavedUri
-        val generation = updateGeneration
-        updateInstallWorker(Runnable {
-            val publicUri = savedUri?.takeIf { sameContent(it, file) }
-            runOnUiThread {
-                if (generation == updateGeneration && !isFinishing && !isDestroyed) startInstaller(file, publicUri)
-            }
-        })
-    }
-
-    private fun startInstaller(file: File, publicUri: Uri?) {
-        val uri = publicUri ?: FileProvider.getUriForFile(this, "$packageName.update-apks", file)
-        val view = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        // Ask only when several installers exist. A lone system installer opens directly, as before.
-        val installers = packageManager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY).size
-        val launch = if (installers > 1) Intent.createChooser(view, null) else view
-        val outcome = "${if (installers > 1) "chooser" else "direct"} uri=${if (publicUri != null) "public" else "provider"} installers=$installers"
-        try {
-            startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            Log.i("DiPlay-Update", "install started: $outcome")
-            UpdateAvailability.recordInstall(applicationContext, System.currentTimeMillis(), outcome)
-        } catch (failure: RuntimeException) {
-            Log.w("DiPlay-Update", "install failed to start: $outcome", failure)
-            UpdateAvailability.recordInstall(applicationContext, System.currentTimeMillis(), "$outcome failed=${failure.javaClass.simpleName}")
-            updateMessage = getString(R.string.update_failed)
-            render()
-        }
-    }
-
-    private fun sameContent(uri: Uri, verified: File): Boolean = runCatching {
-        val copy = contentResolver.openInputStream(uri)?.use { UpdateChecksums.sha256Hex(it) }
-        copy != null && copy == UpdateChecksums.sha256Hex(verified)
-    }.getOrDefault(false)
-
-    private fun refreshUpdateUi(generation: Int) {
-        runOnUiThread {
-            if (generation != updateGeneration || isFinishing || isDestroyed || !(page == "settings" && settingsCategory == SettingsCategory.ABOUT)) return@runOnUiThread
-            render()
-        }
-    }
-
-    private fun userAgent() = "DiPlay/${version()}"
 
     // An opted-in connection prepares the hotspot in the controller instead of stopping at this reminder.
     private fun carHotspotOff(): Boolean =
@@ -6965,7 +6386,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     /** The text of a diagnostic report. It reads the session logs, so call it off the main thread. */
     private fun diagnosticReportText(appContext: Context): String = buildString {
         appendLine("DiPlay ${version()} · private beta diagnostic report")
-        appendLine("Update client ID: ${runCatching { com.shilapi.xcertplay.update.StableClientId.get(appContext) }.getOrNull() ?: "unavailable"}")
         appendLine("Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
         appendLine("Head unit: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("Connection: ${if (AirPlayPersistence.loadWirelessEnabled(appContext)) "wireless" else "USB"}")
@@ -7038,7 +6458,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         appendLine(WheelKeyService.report(appContext))
         WheelKeyLog.report(WheelKeyService.connected()).forEach { appendLine(it) }
         appendLine()
-        appendLine(UpdateAvailability.report(appContext, System.currentTimeMillis()))
         appendLine()
         appendLine("--- Recent own-app process exits (Android 11+) ---")
         appendLine(ProcessExitDiagnostics.report(appContext))
@@ -7160,8 +6579,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         return grid
     }
-    private fun installedVersionCode(): Long =
-        PackageInfoCompat.getLongVersionCode(packageManager.getPackageInfo(packageName, 0))
     private fun version() = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0-beta.1"
     private fun languageSettings(content: LinearLayout) {
         filteredSection(content, SettingsSection.LANGUAGE,

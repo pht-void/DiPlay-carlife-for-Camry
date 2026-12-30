@@ -1,8 +1,11 @@
 package com.shilapi.xcertplay
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
 import com.shilapi.xcertplay.pioneer.CamryAdaptation
 import com.shilapi.xcertplay.pioneer.PioneerDiagnosticReader
-import com.shilapi.xcertplay.update.StableClientId
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -45,7 +48,11 @@ class DiagnosticBundleTest {
         val previous = CamryAdaptation.mode(app)
         try {
             CamryAdaptation.save(app, CamryAdaptation.Mode.ON)
-            val items = PioneerDiagnosticReader.collect(app)
+            val unavailableRoot = object : ContextWrapper(app) {
+                override fun getApplicationContext(): Context = this
+                override fun bindService(service: Intent, connection: ServiceConnection, flags: Int): Boolean = false
+            }
+            val items = PioneerDiagnosticReader.collect(unavailableRoot)
             assertTrue(items.isNotEmpty())
             assertTrue(items.all { it.status == "unavailable" })
             assertFalse(app.filesDir.listFiles().orEmpty().any { it.name.startsWith("diagnostic-root-") })
@@ -98,8 +105,7 @@ class DiagnosticBundleTest {
         val app = RuntimeEnvironment.getApplication()
         val previous = CamryAdaptation.mode(app)
         CamryAdaptation.save(app, CamryAdaptation.Mode.OFF)
-        val id = StableClientId.get(app)
-        val file = DiagnosticBundle.collect(app) { "Update client ID: $id\nOwn app logs" }
+        val file = DiagnosticBundle.collect(app) { "Own app logs" }
         try {
             ZipFile(file).use { zip ->
                 assertNotNull(zip.getEntry("README.txt"))
@@ -110,7 +116,7 @@ class DiagnosticBundleTest {
                 assertFalse(zip.entries().asSequence().any { it.name.startsWith("components/") || it.name == "hud/components.json" })
                 assertNull(zip.getEntry("system/component_inventory.txt"))
                 assertNotNull(zip.getEntry("system/root.txt"))
-                assertTrue(zip.getInputStream(zip.getEntry("report.txt")).reader().readText().contains(id!!))
+                assertTrue(zip.getInputStream(zip.getEntry("report.txt")).reader().readText().contains("Own app logs"))
                 val manifest = zip.getInputStream(zip.getEntry("manifest.json")).reader().readText()
                 assertTrue(manifest.contains("unavailable"))
                 assertTrue(manifest.replace("\\/", "/").contains("system/logcat.txt"))

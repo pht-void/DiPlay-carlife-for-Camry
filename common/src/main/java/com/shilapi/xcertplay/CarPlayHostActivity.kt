@@ -1,8 +1,6 @@
 package com.shilapi.xcertplay
 
 import com.shilapi.xcertplay.analytics.ConnectionAnalytics
-import com.shilapi.xcertplay.feedback.FeedbackActivity
-import com.shilapi.xcertplay.feedback.FeedbackCategory
 
 import android.app.AlertDialog
 import android.Manifest
@@ -125,10 +123,6 @@ import com.shilapi.xcertplay.transport.BluetoothRadioCheck
 import com.shilapi.xcertplay.transport.IphoneUsbMatcher
 import com.shilapi.xcertplay.transport.UsbDeviceId
 import com.shilapi.xcertplay.transport.VehicleSpeedLocationProvider
-import com.shilapi.xcertplay.update.UpdateAvailability
-import com.shilapi.xcertplay.update.UpdateChannel
-import com.shilapi.xcertplay.update.UpdateChannelStore
-import com.shilapi.xcertplay.update.UpdateRelease
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
@@ -162,74 +156,10 @@ class CarPlayHostActivity : ComponentActivity() {
         val triggerDelayMillis: Int,
     )
 
-    private class WaitingUpdateNotice(
-        context: Context,
-        title: String,
-        action: String,
-        onClick: () -> Unit,
-    ) : LinearLayout(context) {
-        private val icon = ImageView(context)
-        private val titleView = TextView(context)
-        private val actionView = TextView(context)
-
-        init {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(36)
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-            isClickable = true
-            isFocusable = true
-            contentDescription = "$title. $action"
-            icon.apply {
-                setImageResource(R.drawable.ic_dp_update)
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            titleView.apply {
-                text = title
-                textSize = 11f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                gravity = Gravity.START
-            }
-            actionView.apply {
-                text = action
-                textSize = 9.5f
-                gravity = Gravity.START
-            }
-            addView(icon, LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
-            addView(LinearLayout(context).apply {
-                orientation = VERTICAL
-                addView(titleView, LayoutParams(-1, -2))
-                addView(actionView, LayoutParams(-1, -2).apply { topMargin = dp(1) })
-            }, LayoutParams(0, -2, 1f))
-            setOnClickListener { onClick() }
-        }
-
-        fun setNight(night: Boolean) {
-            val palette = DiPlayPalette.of(night)
-            val tint = { alpha: Int -> (palette.warning and 0x00FFFFFF) or (alpha shl 24) }
-            val shell = GradientDrawable().apply {
-                setColor(tint(0x26))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), tint(0xB3))
-            }
-            background = RippleDrawable(
-                ColorStateList.valueOf(palette.ripple),
-                shell,
-                GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(12).toFloat() },
-            )
-            icon.imageTintList = ColorStateList.valueOf(palette.warning)
-            titleView.setTextColor(palette.warning)
-            actionView.setTextColor(palette.primaryText)
-        }
-
-        private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
-    }
-
     private var connectionPanel: View? = null
     private val connectionProgressPanel by lazy { com.shilapi.xcertplay.connection.ConnectionProgressPanel(this) }
     private var connectionInstructionsView: TextView? = null
     private var connectionHelpView: TextView? = null
-    private var feedbackButton: DiPlayButton? = null
     private var wifiRecoveryButton: View? = null
     private var reconnectAttempts = 0
     private val siriKey = WheelSiriKey()
@@ -2210,11 +2140,6 @@ class CarPlayHostActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun cachedUpdateRelease(): UpdateRelease? = runCatching {
-        val installedVersionCode = PackageInfoCompat.getLongVersionCode(packageManager.getPackageInfo(packageName, 0))
-        UpdateAvailability.available(this, installedVersionCode, UpdateChannelStore.load(this))
-    }.getOrNull()
-
     private fun buildContentView(): View {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val video = TextureView(this).apply {
@@ -2276,47 +2201,12 @@ class CarPlayHostActivity : ComponentActivity() {
                 else getString(R.string.use_a_usb_data_cable_and_unlock_your_iphone_allow_trust_an)
             gravity = Gravity.CENTER
         }
-        val updateNotice = cachedUpdateRelease()?.let { release ->
-            val title = getString(
-                if (UpdateChannelStore.load(this) == UpdateChannel.BETA) R.string.update_available_connection_beta
-                else R.string.update_available_connection,
-                release.tagName,
-            )
-            WaitingUpdateNotice(this, title, getString(R.string.update_available_connection_action)) {
-                showDiPlayHome("update")
-            }
-        }
-        // A wide screen floats the smaller notice at the left of the guidance, directly
-        // under the progress card; it takes no space, so no text is pushed or squeezed.
-        if (updateNotice != null && resources.configuration.screenWidthDp >= 800) {
-            panel.addView(FrameLayout(this).apply {
-                addView(instructions, FrameLayout.LayoutParams(-1, -2))
-                addView(updateNotice, FrameLayout.LayoutParams(dp(146), -2, Gravity.TOP or Gravity.START))
-            }, LinearLayout.LayoutParams(-1, -2))
-        } else {
-            if (updateNotice != null) {
-                panel.addView(updateNotice, LinearLayout.LayoutParams(dp(146), -2).apply { bottomMargin = dp(4) })
-            }
-            panel.addView(instructions)
-        }
+        panel.addView(instructions)
         val help = TextView(this).apply {
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
         panel.addView(help)
-        val feedback = DiPlayButton(this).apply {
-            text = getString(R.string.feedback_send_this_issue)
-            visibility = View.GONE
-            setOnClickListener {
-                startActivity(FeedbackActivity.intent(
-                    this@CarPlayHostActivity,
-                    FeedbackCategory.CONNECTION,
-                    connectionHelpView?.text?.toString(),
-                ))
-            }
-            feedbackButton = this
-        }
-        panel.addView(feedback, LinearLayout.LayoutParams(dp(300), dp(64)).apply { bottomMargin = dp(12) })
         val recovery = DiPlayButton(this).apply {
             text = getString(R.string.reset_carplay_wi_fi)
             visibility = View.GONE
@@ -2359,7 +2249,6 @@ class CarPlayHostActivity : ComponentActivity() {
             val colors = WaitingScreenColors.of(appNight)
             viewport.setBackgroundColor(colors.background)
             connectionProgressPanel.setNight(appNight)
-            updateNotice?.setNight(appNight)
             title.setTextColor(colors.text)
             stage.setTextColor(colors.text)
             instructions.setTextColor(colors.secondary)
@@ -2370,7 +2259,6 @@ class CarPlayHostActivity : ComponentActivity() {
             back.style(DiPlayButtonKind.PRIMARY, buttonPalette, overlay = false)
             retry.style(DiPlayButtonKind.SECONDARY, buttonPalette, overlay = false)
             recovery.style(DiPlayButtonKind.SECONDARY, buttonPalette, overlay = false)
-            feedback.style(DiPlayButtonKind.SECONDARY, buttonPalette, overlay = false)
         }
         paintWaitingScreen()
         // The free-use notice is an overlay: it must not move the icon, title or connection
@@ -2407,15 +2295,9 @@ class CarPlayHostActivity : ComponentActivity() {
             fun spacing(short: Float, regular: Float) = dp(size(short, regular).toInt())
             val availableWidth = viewport.width - viewport.paddingLeft - viewport.paddingRight - dp(48)
             val buttonWidth = minOf(dp(300), availableWidth.coerceAtLeast(dp(48)))
-            for (button in listOf(back, feedback, recovery, retry)) {
+            for (button in listOf(back, recovery, retry)) {
                 if (button.layoutParams.width != buttonWidth) {
                     button.layoutParams = button.layoutParams.apply { width = buttonWidth }
-                }
-            }
-            updateNotice?.let { notice ->
-                val noticeWidth = minOf(dp(146), availableWidth.coerceAtLeast(dp(48)))
-                if (notice.layoutParams.width != noticeWidth) {
-                    notice.layoutParams = notice.layoutParams.apply { width = noticeWidth }
                 }
             }
             if (preparationHeight == height) return
@@ -7388,7 +7270,6 @@ class CarPlayHostActivity : ComponentActivity() {
             visibility = if (failure == null) View.GONE else View.VISIBLE
             if (failure != null) text = getString(ConnectionFailureGuidance.message(failure, wirelessEnabled, wirelessHotspotMode))
         }
-        feedbackButton?.visibility = if (failure == null) View.GONE else View.VISIBLE
     }
 
     /** [englishMessage] is [message] in English, which [friendlyStage] reads for its keywords. */
