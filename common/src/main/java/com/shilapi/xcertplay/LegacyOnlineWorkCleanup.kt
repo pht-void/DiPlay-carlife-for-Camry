@@ -1,6 +1,8 @@
 package com.shilapi.xcertplay
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.startup.AppInitializer
 import androidx.work.WorkManager
@@ -20,22 +22,34 @@ internal object LegacyOnlineWorkCleanup {
     fun cancel(context: Context) {
         if (!started.compareAndSet(false, true)) return
         val app = context.applicationContext
-        Thread({
-            try {
-                val manager = workManager(app)
-                workNames.forEach { name ->
-                    manager.cancelUniqueWork(name).result.get(30, TimeUnit.SECONDS)
+        // Providers run before Application.onCreate. Let startup finish before using WorkManager.
+        Handler(Looper.getMainLooper()).post {
+            Thread({
+                try {
+                    val manager = workManager(app)
+                    workNames.forEach { name ->
+                        manager.cancelUniqueWork(name).result.get(30, TimeUnit.SECONDS)
+                    }
+                } catch (failure: Exception) {
+                    started.set(false)
+                    Log.w("DiPlay", "Legacy online job cancellation failed", failure)
                 }
-            } catch (failure: Exception) {
-                started.set(false)
-                Log.w("DiPlay", "Legacy online job cancellation failed", failure)
-            }
-        }, "diplay-legacy-online-cleanup").apply { isDaemon = true; start() }
+            }, "diplay-legacy-online-cleanup").apply { isDaemon = true; start() }
+        }
     }
 
     internal fun workManager(context: Context): WorkManager = try {
         WorkManager.getInstance(context)
     } catch (_: IllegalStateException) {
-        AppInitializer.getInstance(context).initializeComponent(WorkManagerInitializer::class.java)
+        try {
+            AppInitializer.getInstance(context).initializeComponent(WorkManagerInitializer::class.java)
+        } catch (failure: RuntimeException) {
+            // Another initializer may have won the race after the first getInstance call.
+            try {
+                WorkManager.getInstance(context)
+            } catch (_: IllegalStateException) {
+                throw failure
+            }
+        }
     }
 }

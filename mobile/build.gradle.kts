@@ -13,7 +13,7 @@ plugins {
 val sourceOnlyBuild = providers.gradleProperty("diplaySourceOnly").map { it.toBooleanStrict() }.getOrElse(false)
 val carLifeRuntime = providers.gradleProperty("diplayCarLifeRuntime").orNull?.let(::file)
 
-val camryVersion = providers.gradleProperty("camryVersion").getOrElse("12.4.1")
+val camryVersion = providers.gradleProperty("camryVersion").getOrElse("12.4.2")
 require(camryVersion.matches(Regex("[0-9]+([.][0-9]+)+")))
 
 // Local builds bundle the project-local identity by default. Keep it outside Git.
@@ -33,7 +33,7 @@ android {
         applicationId = "com.gtmc.app.fengyunyx.b819"
         minSdk = 23
         targetSdk = 37
-        versionCode = 6015
+        versionCode = 6016
         versionName = "R$camryVersion"
         manifestPlaceholders["carlifeComponentsEnabled"] = (carLifeRuntime != null).toString()
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
