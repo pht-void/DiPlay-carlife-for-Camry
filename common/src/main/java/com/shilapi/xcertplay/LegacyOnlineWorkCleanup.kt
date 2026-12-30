@@ -2,7 +2,9 @@ package com.shilapi.xcertplay
 
 import android.content.Context
 import android.util.Log
+import androidx.startup.AppInitializer
 import androidx.work.WorkManager
+import androidx.work.WorkManagerInitializer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -20,7 +22,7 @@ internal object LegacyOnlineWorkCleanup {
         val app = context.applicationContext
         Thread({
             try {
-                val manager = WorkManager.getInstance(app)
+                val manager = workManager(app)
                 workNames.forEach { name ->
                     manager.cancelUniqueWork(name).result.get(30, TimeUnit.SECONDS)
                 }
@@ -29,5 +31,11 @@ internal object LegacyOnlineWorkCleanup {
                 Log.w("DiPlay", "Legacy online job cancellation failed", failure)
             }
         }, "diplay-legacy-online-cleanup").apply { isDaemon = true; start() }
+    }
+
+    internal fun workManager(context: Context): WorkManager = try {
+        WorkManager.getInstance(context)
+    } catch (_: IllegalStateException) {
+        AppInitializer.getInstance(context).initializeComponent(WorkManagerInitializer::class.java)
     }
 }

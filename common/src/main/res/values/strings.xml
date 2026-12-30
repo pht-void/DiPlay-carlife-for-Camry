@@ -1038,8 +1038,8 @@
     <string name="connection_help_bluetooth_not_connected">Connect the selected iPhone in the vehicle’s original Bluetooth settings, then retry wireless CarPlay.</string>
     <!-- Settings · Diagnostics. Only rendered in builds that bundle the SDK (-Pdiplay.analytics=umeng). -->
     <string name="disclaimer_page4_title">Data and privacy</string>
-    <string name="disclaimer_page4_l1">Continuing agrees to send usage and crash data. We never upload location or routes, personal identity, head-unit codes or vehicle information.</string>
-    <string name="disclaimer_page4_l2">You can turn it off in Settings · Diagnostics; sessions and crash uploads stop after the app restarts.</string>
+    <string name="disclaimer_page4_l1">The personal-use build stores connection diagnostics and crash records on this device for troubleshooting.</string>
+    <string name="disclaimer_page4_l2">Export logs manually from Settings · Diagnostics, or download them with a phone browser on the same network.</string>
     <string name="home_build_basis">(Built on DiPlay %1$s)</string>
     <string name="home_license_notice">Free to use. Paid resale on platforms such as Xianyu, Douyin, and Xiaohongshu is not an official channel. Unknown-source builds may leak private data. Use with caution and assume the risk yourself.</string>
     <string name="diagnostic_same_wifi_required">Important: Your phone and head unit must be connected to the same Wi-Fi network. If using the car hotspot, connect your phone to it before scanning.</string>

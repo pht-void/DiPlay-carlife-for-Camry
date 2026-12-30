@@ -993,8 +993,8 @@
     <string name="connection_help_pioneer_hotspot">请停止其他应用创建的热点后重新连接。DiPlay会自动开启车机热点，请保持iPhone的Wi-Fi开启。</string>
     <string name="connection_help_bluetooth_not_connected">请先在车机原厂蓝牙设置中连接已选 iPhone，再重试无线 CarPlay。</string>
     <string name="disclaimer_page4_title">数据与隐私</string>
-    <string name="disclaimer_page4_l1">继续即表示同意发送使用统计与崩溃数据。我们不会上传位置轨迹、个人身份信息、车机编码或车辆信息。</string>
-    <string name="disclaimer_page4_l2">可随时在「设置 · 诊断」中关闭；重启应用后完全停止。</string>
+    <string name="disclaimer_page4_l1">个人使用版的连接诊断和崩溃记录保存在本机，供排查互联问题时查看。</string>
+    <string name="disclaimer_page4_l2">可在「设置 · 诊断」中手动导出日志，或通过同一网络内的手机浏览器下载。</string>
     <string name="home_build_basis">（基于DiPlay%1$s版本构建）</string>
     <string name="home_license_notice">本软件免费使用。闲鱼、抖音、小红书等平台的付费二次售卖均非官方渠道，请勿付款；来源不明的版本可能存在隐私泄露风险，请谨慎使用并自行承担风险。</string>
     <string name="diagnostic_same_wifi_required">重要：手机和车机必须连接同一个 Wi-Fi！使用车机热点时，请先让手机连接车机热点，再扫码下载。</string>
